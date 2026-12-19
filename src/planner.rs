@@ -275,7 +275,7 @@ pub enum PlanError {
 
     /// An explicit scale is not supported by the selected mode.
     #[error(
-        "output {output}: mode {mode} does not support scale {scale} (available scales: {available}); choose a supported --scale or another --mode"
+        "output {output}: mode {mode} does not support scale {scale} (requested by {requested_by}; available scales: {available}); choose a supported --scale or another --mode"
     )]
     UnsupportedScale {
         /// Output whose mode rejected the scale.
@@ -286,6 +286,21 @@ pub enum PlanError {
         scale: String,
         /// Scales supported by the mode.
         available: String,
+        /// Output whose clause requested the explicit scale.
+        requested_by: String,
+    },
+
+    /// An implicit scale fallback was needed but the mode has no valid scale.
+    #[error(
+        "output {output}: mode {mode} does not offer any valid scale (available scales: {available}); fix the mode's scale list or choose another --mode"
+    )]
+    NoUsableScale {
+        /// Output whose mode has the malformed scale list.
+        output: String,
+        /// Mode label.
+        mode: String,
+        /// Raw supported scales, formatted.
+        available: String,
     },
 
     /// An explicitly selected mirror member mode yields the wrong logical size.
@@ -295,7 +310,7 @@ pub enum PlanError {
     MirrorSizeMismatch {
         /// Mirror member with the incompatible selection.
         output: String,
-        /// Anchor output of the group.
+        /// Output providing the canonical mode for the group.
         anchor: String,
         /// Canonical logical size, formatted.
         anchor_size: String,
@@ -312,7 +327,7 @@ pub enum PlanError {
     MirrorScaleMismatch {
         /// Mirror member with the incompatible selection.
         output: String,
-        /// Anchor output of the group.
+        /// Output providing the canonical mode for the group.
         anchor: String,
         /// Canonical logical size, formatted.
         anchor_size: String,
@@ -329,7 +344,7 @@ pub enum PlanError {
     NoMirrorMode {
         /// Mirror member with no compatible mode.
         output: String,
-        /// Anchor output of the group.
+        /// Output providing the canonical mode for the group.
         anchor: String,
         /// Canonical logical size, formatted.
         anchor_size: String,
@@ -945,6 +960,37 @@ fn build_raw_groups(
         .collect();
     let mut parent: Vec<usize> = (0..state.monitors.len()).collect();
 
+    // Sticky membership: active outputs that are not explicitly leaving their
+    // current logical monitor stay grouped together. A placement clause
+    // (SameAs/Relative/Absolute) marks its output as departing; mode, primary,
+    // rotate, and scale clauses do not split an existing mirror group.
+    let departing: HashSet<&str> = requests
+        .iter()
+        .filter(|request| request.placement.is_some())
+        .map(|request| request.output.as_str())
+        .collect();
+    for logical in &state.logical_monitors {
+        let staying: Vec<usize> = logical
+            .members
+            .iter()
+            .filter_map(|member| index_of.get(member.connector.as_str()).copied())
+            .filter(|&index| {
+                let connector = state.monitors[index].connector.as_str();
+                active.contains(connector) && !departing.contains(connector)
+            })
+            .collect();
+        if let Some((&anchor, rest)) = staying.split_first() {
+            let anchor_root = find_root(&mut parent, anchor);
+            for &member in rest {
+                let member_root = find_root(&mut parent, member);
+                let anchor_root = find_root(&mut parent, anchor_root);
+                if member_root != anchor_root {
+                    parent[member_root] = anchor_root;
+                }
+            }
+        }
+    }
+
     // Directed union-find: the anchor's root becomes the root of the group.
     // Unioning only roots makes cycles such as A->B and B->A safe no-ops once
     // they share a root.
@@ -1041,50 +1087,93 @@ fn build_group_plans(
         let inherited_from_primary =
             current_primary.is_some() && reference_index == current_primary;
 
-        let proposed_scale = explicit_scale.unwrap_or(inherited_scale);
+        let proposed_scale = explicit_scale
+            .as_ref()
+            .map(|(_, scale)| *scale)
+            .unwrap_or(inherited_scale);
         let transform = explicit_rotation.unwrap_or(inherited_transform);
 
-        let anchor = raw.anchor.as_str();
-        let anchor_monitor = find_monitor(state, anchor)?;
-        let anchor_mode_request = request_by_output
-            .get(anchor)
-            .and_then(|request| request.mode.as_ref());
-        let anchor_mode = match anchor_mode_request {
-            Some(mode_request) => resolve_mode_request(anchor, anchor_monitor, mode_request)?,
+        let root = raw.anchor.as_str();
+        let group_monitors: Vec<&Monitor> = raw
+            .members
+            .iter()
+            .map(|member| find_monitor(state, member))
+            .collect::<Result<_, _>>()?;
+
+        // Resolve every explicit/Auto mode request first so any member can
+        // provide the canonical mode for the group.
+        let requested_modes: Vec<Option<&MonitorMode>> = raw
+            .members
+            .iter()
+            .enumerate()
+            .map(|(index, member)| {
+                let mode_request = request_by_output
+                    .get(member.as_str())
+                    .and_then(|request| request.mode.as_ref());
+                match mode_request {
+                    Some(mode_request) => {
+                        resolve_mode_request(member, group_monitors[index], mode_request).map(Some)
+                    }
+                    None => Ok(None),
+                }
+            })
+            .collect::<Result<_, _>>()?;
+
+        // Canonical mode priority: the root's mode request, then the first
+        // member with a mode request in final member order, otherwise the
+        // root's implicit mode (current when active, preferred, first).
+        let (canonical_index, canonical_mode) = match requested_modes
+            .iter()
+            .position(|candidate| candidate.is_some())
+        {
+            Some(index) => (
+                index,
+                requested_modes[index].ok_or_else(|| PlanError::NoModes {
+                    output: raw.members[index].clone(),
+                })?,
+            ),
             None => {
-                let currently_active = state.logical_monitor_for(anchor).is_some();
+                let root_monitor = group_monitors[0];
+                let currently_active = state.logical_monitor_for(root).is_some();
                 let current = if currently_active {
-                    anchor_monitor.current_mode()
+                    root_monitor.current_mode()
                 } else {
                     None
                 };
-                current
-                    .or_else(|| anchor_monitor.preferred_mode())
-                    .or_else(|| anchor_monitor.modes.first())
+                let root_mode = current
+                    .or_else(|| root_monitor.preferred_mode())
+                    .or_else(|| root_monitor.modes.first())
                     .ok_or_else(|| PlanError::NoModes {
-                        output: anchor.to_string(),
-                    })?
+                        output: root.to_string(),
+                    })?;
+                (0, root_mode)
             }
         };
+        let canonical_output = raw.members[canonical_index].as_str();
 
-        let scale = if mode_supports_scale(anchor_mode, proposed_scale) {
+        let scale = if mode_supports_scale(canonical_mode, proposed_scale) {
             proposed_scale
-        } else if let Some(explicit) = explicit_scale {
+        } else if let Some((requester, explicit_value)) = &explicit_scale {
             return Err(PlanError::UnsupportedScale {
-                output: anchor.to_string(),
-                mode: format_mode_full(anchor_mode),
-                scale: format_number(explicit),
-                available: format_supported_scales(anchor_mode),
+                output: canonical_output.to_string(),
+                mode: format_mode_full(canonical_mode),
+                scale: format_number(*explicit_value),
+                available: format_supported_scales(canonical_mode),
+                requested_by: requester.clone(),
             });
         } else {
-            fallback_scale_for_mode(anchor_mode)
+            fallback_scale_for_mode(canonical_mode).ok_or_else(|| PlanError::NoUsableScale {
+                output: canonical_output.to_string(),
+                mode: format_mode_full(canonical_mode),
+                available: format_supported_scales(canonical_mode),
+            })?
         };
 
         let canonical_size =
-            logical_size_for(anchor_mode, scale, transform, layout).map_err(|detail| {
+            logical_size_for(canonical_mode, scale, transform, layout).map_err(|detail| {
                 PlanError::InvalidLogicalSize {
-                    output: anchor.to_string(),
-                    mode: format_mode_full(anchor_mode),
+                    output: canonical_output.to_string(),
+                    mode: format_mode_full(canonical_mode),
                     transform: transform.name().to_string(),
                     scale: format_number(scale),
                     detail,
@@ -1092,54 +1181,46 @@ fn build_group_plans(
             })?;
 
         let mut monitors = Vec::with_capacity(raw.members.len());
-        monitors.push(PlannedMonitor {
-            connector: anchor.to_string(),
-            mode_id: anchor_mode.id.clone(),
-            enable_underscanning: anchor_monitor.is_underscanning,
-        });
-
-        for member in &raw.members[1..] {
-            let member_monitor = find_monitor(state, member)?;
-            let mode_request = request_by_output
-                .get(member.as_str())
-                .and_then(|request| request.mode.as_ref());
-            let chosen = match mode_request {
-                Some(mode_request) => {
-                    let candidate = resolve_mode_request(member, member_monitor, mode_request)?;
-                    if !mode_supports_scale(candidate, scale) {
-                        return Err(PlanError::MirrorScaleMismatch {
-                            output: member.clone(),
-                            anchor: anchor.to_string(),
-                            anchor_size: format_size(canonical_size),
-                            mode: format_mode_full(candidate),
-                            scale_detail: format!(
-                                "scale {} (available scales: {})",
-                                format_number(scale),
-                                format_supported_scales(candidate)
-                            ),
-                        });
-                    }
-                    let candidate_size = logical_size_for(candidate, scale, transform, layout)
-                        .map_err(|detail| PlanError::InvalidLogicalSize {
-                            output: member.clone(),
-                            mode: format_mode_full(candidate),
-                            transform: transform.name().to_string(),
-                            scale: format_number(scale),
-                            detail,
-                        })?;
-                    if candidate_size != canonical_size {
-                        return Err(PlanError::MirrorSizeMismatch {
-                            output: member.clone(),
-                            anchor: anchor.to_string(),
-                            anchor_size: format_size(canonical_size),
-                            mode: format_mode_full(candidate),
-                            actual_size: format_size(candidate_size),
-                        });
-                    }
-                    candidate
+        for (index, member) in raw.members.iter().enumerate() {
+            let member_monitor = group_monitors[index];
+            let chosen = if index == canonical_index {
+                canonical_mode
+            } else if let Some(candidate) = requested_modes[index] {
+                if !mode_supports_scale(candidate, scale) {
+                    return Err(PlanError::MirrorScaleMismatch {
+                        output: member.clone(),
+                        anchor: canonical_output.to_string(),
+                        anchor_size: format_size(canonical_size),
+                        mode: format_mode_full(candidate),
+                        scale_detail: format!(
+                            "scale {} (available scales: {})",
+                            format_number(scale),
+                            format_supported_scales(candidate)
+                        ),
+                    });
                 }
-                None => select_compatible_member_mode(
+                let candidate_size = logical_size_for(candidate, scale, transform, layout)
+                    .map_err(|detail| PlanError::InvalidLogicalSize {
+                        output: member.clone(),
+                        mode: format_mode_full(candidate),
+                        transform: transform.name().to_string(),
+                        scale: format_number(scale),
+                        detail,
+                    })?;
+                if candidate_size != canonical_size {
+                    return Err(PlanError::MirrorSizeMismatch {
+                        output: member.clone(),
+                        anchor: canonical_output.to_string(),
+                        anchor_size: format_size(canonical_size),
+                        mode: format_mode_full(candidate),
+                        actual_size: format_size(candidate_size),
+                    });
+                }
+                candidate
+            } else {
+                select_compatible_member_mode(
                     member_monitor,
+                    state.is_active(member),
                     scale,
                     transform,
                     layout,
@@ -1147,10 +1228,10 @@ fn build_group_plans(
                 )
                 .ok_or_else(|| PlanError::NoMirrorMode {
                     output: member.clone(),
-                    anchor: anchor.to_string(),
+                    anchor: canonical_output.to_string(),
                     anchor_size: format_size(canonical_size),
                     scale: format_number(scale),
-                })?,
+                })?
             };
             monitors.push(PlannedMonitor {
                 connector: member.clone(),
@@ -1243,7 +1324,7 @@ fn resolve_explicit_scale(
     members: &[String],
     request_by_output: &HashMap<&str, &OutputRequest>,
     group_name: &str,
-) -> Result<Option<f64>, PlanError> {
+) -> Result<Option<(String, f64)>, PlanError> {
     let mut explicit: Option<(String, f64)> = None;
     for member in members {
         let Some(scale) = request_by_output
@@ -1270,7 +1351,7 @@ fn resolve_explicit_scale(
             None => explicit = Some((member.clone(), scale)),
         }
     }
-    Ok(explicit.map(|(_, scale)| scale))
+    Ok(explicit)
 }
 
 fn resolve_explicit_rotation(
@@ -1460,16 +1541,19 @@ fn select_highest_refresh<'a>(candidates: &[&'a MonitorMode]) -> Option<&'a Moni
 
 fn select_compatible_member_mode<'a>(
     monitor: &'a Monitor,
+    currently_active: bool,
     scale: f64,
     transform: Transform,
     layout: LayoutMode,
     canonical_size: (i32, i32),
 ) -> Option<&'a MonitorMode> {
-    if let Some(current) = monitor.current_mode() {
-        if mode_supports_scale(current, scale)
-            && logical_size_for(current, scale, transform, layout).ok() == Some(canonical_size)
-        {
-            return Some(current);
+    if currently_active {
+        if let Some(current) = monitor.current_mode() {
+            if mode_supports_scale(current, scale)
+                && logical_size_for(current, scale, transform, layout).ok() == Some(canonical_size)
+            {
+                return Some(current);
+            }
         }
     }
     let mut best: Option<&'a MonitorMode> = None;
@@ -1499,21 +1583,20 @@ fn mode_supports_scale(mode: &MonitorMode, scale: f64) -> bool {
             .any(|supported| (supported - scale).abs() <= SCALE_TOLERANCE)
 }
 
-fn fallback_scale_for_mode(mode: &MonitorMode) -> f64 {
+fn fallback_scale_for_mode(mode: &MonitorMode) -> Option<f64> {
     if mode.preferred_scale.is_finite()
         && mode.preferred_scale > 0.0
         && mode_supports_scale(mode, mode.preferred_scale)
     {
-        return mode.preferred_scale;
+        return Some(mode.preferred_scale);
     }
     if mode_supports_scale(mode, 1.0) {
-        return 1.0;
+        return Some(1.0);
     }
     mode.supported_scales
         .iter()
         .copied()
         .find(|scale| scale.is_finite() && *scale > 0.0)
-        .unwrap_or(1.0)
 }
 
 fn logical_size_for(
@@ -1993,15 +2076,28 @@ mod tests {
     fn fallback_scale_prefers_preferred_then_one_then_first_supported() {
         let mut preferred = mode(1920, 1080, 60.0, &[1.0, 1.5]);
         preferred.preferred_scale = 1.5;
-        assert_eq!(fallback_scale_for_mode(&preferred), 1.5);
+        assert_eq!(fallback_scale_for_mode(&preferred), Some(1.5));
 
         let mut default_one = mode(1920, 1080, 60.0, &[1.0, 1.5]);
         default_one.preferred_scale = 2.0;
-        assert_eq!(fallback_scale_for_mode(&default_one), 1.0);
+        assert_eq!(fallback_scale_for_mode(&default_one), Some(1.0));
 
         let mut first = mode(1920, 1080, 60.0, &[1.25, 1.5]);
         first.preferred_scale = 2.0;
-        assert_eq!(fallback_scale_for_mode(&first), 1.25);
+        assert_eq!(fallback_scale_for_mode(&first), Some(1.25));
+
+        // Empty supported_scales is unrestricted, so the preferred/default
+        // scale is valid.
+        let unrestricted = mode(1920, 1080, 60.0, &[]);
+        assert_eq!(fallback_scale_for_mode(&unrestricted), Some(1.0));
+
+        // Malformed non-empty lists must not silently fall back to 1.0 or an
+        // invalid entry.
+        let malformed = mode(1920, 1080, 60.0, &[f64::NAN, -1.0, 0.0]);
+        assert_eq!(fallback_scale_for_mode(&malformed), None);
+
+        let partially_valid = mode(1920, 1080, 60.0, &[f64::NAN, -1.0, 1.5]);
+        assert_eq!(fallback_scale_for_mode(&partially_valid), Some(1.5));
     }
 
     #[test]

@@ -228,31 +228,50 @@ fn mirror_from_extended_keeps_anchor_mode_and_picks_compatible_member() {
 }
 
 #[test]
-fn mirror_rejects_incompatible_explicit_modes_and_auto() {
+fn mirror_rejects_conflicting_explicit_modes_and_incompatible_auto() {
     let state = default_state();
 
+    // The root has an explicit mode request, which is canonical; the joining
+    // member's explicit mode gives a different logical size.
     let explicit = expect_error(
         &state,
-        &[request("LVDS1")
-            .same_as("LVDS2")
-            .mode(res(1920, 1080, None))],
+        &[
+            request("LVDS2").mode(res(1280, 720, Some(60.0))),
+            request("LVDS1")
+                .same_as("LVDS2")
+                .mode(res(1920, 1080, None)),
+        ],
     );
     assert_error_contains(
         &explicit,
         &[
             "LVDS1",
             "cannot mirror LVDS2",
-            "2560x1440",
+            "1280x720",
             "1920x1080",
             "matching --mode",
         ],
     );
 
+    // An explicit --auto on a joining member drives the canonical size and is
+    // not silently overridden when the other member cannot match it.
+    let mut no_auto_match = default_state();
+    no_auto_match.monitors[1].modes.retain(|mode| {
+        mode.id != "lvds2-1080p60" && mode.id != "lvds2-1080p75" && mode.id != "lvds2-1080p5994"
+    });
     let auto = expect_error(
-        &state,
+        &no_auto_match,
         &[request("LVDS1").same_as("LVDS2").mode(ModeRequest::Auto)],
     );
-    assert_error_contains(&auto, &["LVDS1", "cannot mirror LVDS2"]);
+    assert_error_contains(
+        &auto,
+        &[
+            "LVDS2",
+            "cannot mirror LVDS1",
+            "no mode on this output matches",
+            "1920x1080",
+        ],
+    );
 
     let mut no_match = default_state();
     no_match.monitors[0]
@@ -319,9 +338,31 @@ fn mirror_with_scale_uses_shared_scale_support() {
     );
 
     // An explicit member mode that does not support the group scale reports
-    // the mode's supported scales.
+    // the mode's supported scales when another member supplies the canonical
+    // mode.
     let mut unsupported = default_state();
     mode_mut(&mut unsupported, "LVDS1", "lvds1-1440p60").supported_scales = vec![1.0];
+    let error = expect_error(
+        &unsupported,
+        &[
+            request("LVDS2").mode(res(2560, 1440, None)).scale(2.0),
+            request("LVDS1")
+                .same_as("LVDS2")
+                .mode(res(2560, 1440, None)),
+        ],
+    );
+    assert_error_contains(
+        &error,
+        &[
+            "LVDS1",
+            "cannot mirror LVDS2",
+            "does not support scale 2",
+            "available scales: 1",
+        ],
+    );
+
+    // When the non-root member supplies the canonical mode, its unsupported
+    // explicit scale reports the requester and the canonical mode's output.
     let error = expect_error(
         &unsupported,
         &[
@@ -335,8 +376,8 @@ fn mirror_with_scale_uses_shared_scale_support() {
         &error,
         &[
             "LVDS1",
-            "cannot mirror LVDS2",
             "does not support scale 2",
+            "requested by LVDS2",
             "available scales: 1",
         ],
     );
@@ -1445,4 +1486,309 @@ fn coordinate_overflow_and_invalid_sizes_are_errors() {
             "logical size 0x0 is not positive",
         ],
     );
+}
+
+#[test]
+fn non_root_mode_change_on_existing_mirror_keeps_group_and_adjusts_root() {
+    let state = mirrored_state();
+    let config = plan(&state, &[request("LVDS2").mode(res(1280, 720, Some(60.0)))])
+        .expect("mode change on one mirror member should keep the group");
+    assert_eq!(config.logical_monitors.len(), 1);
+    let logical = &config.logical_monitors[0];
+    assert_eq!((logical.x, logical.y), (0, 0));
+    assert_eq!(logical.scale, 1.0);
+    assert_eq!(logical.transform, Transform::Normal);
+    assert!(logical.primary);
+    assert_eq!(
+        logical
+            .monitors
+            .iter()
+            .map(|monitor| (monitor.connector.as_str(), monitor.mode_id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("LVDS1", "lvds1-720p60"), ("LVDS2", "lvds2-720p60"),]
+    );
+    assert_single_primary(&config);
+    assert_unique_connectors(&config);
+    assert!(!config.is_noop(&state));
+}
+
+#[test]
+fn non_mode_clauses_on_existing_mirror_stay_grouped() {
+    let state = mirrored_state();
+
+    let primary = plan(&state, &[request("LVDS2").primary()]).expect("primary should not split");
+    assert_eq!(primary.logical_monitors.len(), 1);
+    assert!(primary.logical_monitors[0].primary);
+    assert_eq!(primary.logical_monitors[0].monitors.len(), 2);
+    assert!(primary.is_noop(&state));
+
+    let scale = plan(&state, &[request("LVDS2").scale(1.0)]).expect("scale should not split");
+    assert_eq!(scale.logical_monitors.len(), 1);
+    assert_eq!(scale.logical_monitors[0].scale, 1.0);
+    assert_eq!(scale.logical_monitors[0].monitors.len(), 2);
+    assert!(scale.is_noop(&state));
+
+    let rotate =
+        plan(&state, &[request("LVDS2").rotate(Transform::Left)]).expect("rotate should not split");
+    assert_eq!(rotate.logical_monitors.len(), 1);
+    assert_eq!(rotate.logical_monitors[0].transform, Transform::Left);
+    assert_eq!(rotate.logical_monitors[0].monitors.len(), 2);
+    assert!(rotate.logical_monitors[0].primary);
+    assert_single_primary(&rotate);
+    assert!(!rotate.is_noop(&state));
+}
+
+#[test]
+fn explicit_mode_on_joining_member_drives_canonical_and_adjusts_anchor() {
+    let state = default_state();
+    let config = plan(
+        &state,
+        &[request("LVDS1").same_as("LVDS2").mode(res(1280, 720, None))],
+    )
+    .expect("joining member mode should drive the mirror group");
+    assert_eq!(config.logical_monitors.len(), 1);
+    let logical = &config.logical_monitors[0];
+    assert!(logical.primary);
+    assert_eq!(
+        logical
+            .monitors
+            .iter()
+            .map(|monitor| (monitor.connector.as_str(), monitor.mode_id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("LVDS2", "lvds2-720p60"), ("LVDS1", "lvds1-720p60"),]
+    );
+    assert_single_primary(&config);
+    assert_unique_connectors(&config);
+}
+
+#[test]
+fn conflicting_explicit_modes_inside_mirror_group_error() {
+    let state = mirrored_state();
+    let error = expect_error(
+        &state,
+        &[
+            request("LVDS1").mode(res(1280, 720, Some(60.0))),
+            request("LVDS2").mode(res(1920, 1080, Some(60.0))),
+        ],
+    );
+    assert_error_contains(
+        &error,
+        &[
+            "LVDS2",
+            "cannot mirror LVDS1",
+            "1280x720",
+            "1920x1080",
+            "matching --mode",
+        ],
+    );
+}
+
+#[test]
+fn splitting_mirror_group_via_relative_leaves_remaining_member_grouped() {
+    let state = three_active_mirrored_state();
+    let config = plan(&state, &[request("LVDS2").right_of("HDMI-1")])
+        .expect("relative placement should split LVDS2 from the mirror");
+    assert_eq!(config.logical_monitors.len(), 3);
+    assert_single_primary(&config);
+    assert_unique_connectors(&config);
+
+    let (lvds1, lvds1_monitor) = monitor_for(&config, "LVDS1");
+    let (hdmi, hdmi_monitor) = monitor_for(&config, "HDMI-1");
+    let (lvds2, lvds2_monitor) = monitor_for(&config, "LVDS2");
+    assert_eq!((lvds1.x, lvds1.y), (0, 0));
+    assert!(lvds1.primary);
+    assert_eq!(lvds1.monitors.len(), 1);
+    assert_eq!(lvds1_monitor.mode_id, "lvds1-1440p60");
+    assert_eq!((hdmi.x, hdmi.y), (2560, 0));
+    assert!(!hdmi.primary);
+    assert_eq!(hdmi_monitor.mode_id, "hdmi-1080p60");
+    assert_eq!((lvds2.x, lvds2.y), (4480, 0));
+    assert!(!lvds2.primary);
+    assert_eq!(lvds2_monitor.mode_id, "lvds2-1440p60");
+}
+
+#[test]
+fn splitting_mirror_group_via_same_as_leaves_remaining_member_grouped() {
+    let state = three_active_mirrored_state();
+    let config = plan(&state, &[request("LVDS2").same_as("HDMI-1")])
+        .expect("same-as to another output should move LVDS2 out of the mirror");
+    assert_eq!(config.logical_monitors.len(), 2);
+    assert_single_primary(&config);
+    assert_unique_connectors(&config);
+
+    let (lvds1, lvds1_monitor) = monitor_for(&config, "LVDS1");
+    assert_eq!((lvds1.x, lvds1.y), (0, 0));
+    assert!(lvds1.primary);
+    assert_eq!(lvds1.monitors.len(), 1);
+    assert_eq!(lvds1_monitor.mode_id, "lvds1-1440p60");
+
+    let (hdmi_group, hdmi_monitor) = monitor_for(&config, "HDMI-1");
+    assert_eq!((hdmi_group.x, hdmi_group.y), (2560, 0));
+    assert!(!hdmi_group.primary);
+    assert_eq!(hdmi_group.monitors.len(), 2);
+    assert_eq!(
+        hdmi_group
+            .monitors
+            .iter()
+            .map(|monitor| (monitor.connector.as_str(), monitor.mode_id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("HDMI-1", "hdmi-1080p60"), ("LVDS2", "lvds2-1080p75"),]
+    );
+    assert_eq!(hdmi_monitor.mode_id, "hdmi-1080p60");
+}
+
+#[test]
+fn off_member_and_off_first_member_keep_remaining_mirror_members_grouped() {
+    let state = mirrored_state();
+
+    let config = plan(&state, &[request("LVDS2").off()]).expect("off non-first mirror member");
+    assert_eq!(config.logical_monitors.len(), 1);
+    let (lvds1, lvds1_monitor) = monitor_for(&config, "LVDS1");
+    assert_eq!((lvds1.x, lvds1.y), (0, 0));
+    assert!(lvds1.primary);
+    assert_eq!(lvds1.monitors.len(), 1);
+    assert_eq!(lvds1_monitor.mode_id, "lvds1-1440p60");
+
+    let config = plan(&state, &[request("LVDS1").off()]).expect("off first mirror member");
+    assert_eq!(config.logical_monitors.len(), 1);
+    let (lvds2, lvds2_monitor) = monitor_for(&config, "LVDS2");
+    assert_eq!((lvds2.x, lvds2.y), (0, 0));
+    assert!(lvds2.primary);
+    assert_eq!(lvds2.monitors.len(), 1);
+    assert_eq!(lvds2_monitor.mode_id, "lvds2-1440p60");
+
+    // With a three-member mirror group, turning one member off keeps the
+    // remaining two grouped together.
+    let mut three_member = mirrored_state();
+    for mode in &mut three_member.monitors[3].modes {
+        mode.is_current = mode.id == "dp-1440p60";
+    }
+    three_member.logical_monitors[0]
+        .members
+        .push(member("DP-1"));
+    let config = plan(&three_member, &[request("DP-1").off()])
+        .expect("off one member of a three-member mirror group");
+    assert_eq!(config.logical_monitors.len(), 1);
+    let logical = &config.logical_monitors[0];
+    assert!(logical.primary);
+    assert_eq!(
+        logical
+            .monitors
+            .iter()
+            .map(|monitor| (monitor.connector.as_str(), monitor.mode_id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("LVDS1", "lvds1-1440p60"), ("LVDS2", "lvds2-1440p60"),]
+    );
+    assert_single_primary(&config);
+    assert_unique_connectors(&config);
+}
+
+#[test]
+fn disabled_non_anchor_ignores_stale_current_mode() {
+    let mut state = default_state();
+    for mode in &mut state.monitors[2].modes {
+        mode.is_current = mode.id == "hdmi-1080p50";
+    }
+    let config = plan(&state, &[request("HDMI-1").same_as("LVDS1")])
+        .expect("mirroring a disabled output with a stale current mode should plan");
+    assert_eq!(config.logical_monitors.len(), 2);
+    assert_single_primary(&config);
+    assert_unique_connectors(&config);
+
+    let (group, hdmi_monitor) = monitor_for(&config, "HDMI-1");
+    assert_eq!((group.x, group.y), (0, 0));
+    assert!(group.primary);
+    assert_eq!(
+        group
+            .monitors
+            .iter()
+            .map(|monitor| (monitor.connector.as_str(), monitor.mode_id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("LVDS1", "lvds1-1080p60"), ("HDMI-1", "hdmi-1080p60"),]
+    );
+    assert_eq!(hdmi_monitor.mode_id, "hdmi-1080p60");
+    let (lvds2, _) = monitor_for(&config, "LVDS2");
+    assert_eq!((lvds2.x, lvds2.y), (1920, 0));
+}
+
+#[test]
+fn unsupported_scale_attribution_names_requester_and_mode_output() {
+    let state = default_state();
+    let error = expect_error(&state, &[request("LVDS1").same_as("LVDS2").scale(1.5)]);
+    assert_error_contains(
+        &error,
+        &[
+            "LVDS2",
+            "2560x1440@60",
+            "does not support scale 1.5",
+            "requested by LVDS1",
+            "available scales: 1, 2",
+        ],
+    );
+
+    let same_member = expect_error(&state, &[request("LVDS2").scale(1.5)]);
+    assert_error_contains(
+        &same_member,
+        &[
+            "LVDS2",
+            "does not support scale 1.5",
+            "requested by LVDS2",
+            "available scales: 1, 2",
+        ],
+    );
+}
+
+#[test]
+fn malformed_supported_scales_produces_error_instead_of_unsupported_scale() {
+    let mut state = default_state();
+    state.logical_monitors[1].scale = 2.0;
+    let mode = mode_mut(&mut state, "LVDS2", "lvds2-1080p75");
+    mode.supported_scales = vec![f64::NAN, -1.0, 0.0];
+    mode.preferred_scale = 1.0;
+    let error = expect_error(
+        &state,
+        &[request("LVDS2").mode(res(1920, 1080, Some(75.0)))],
+    );
+    assert_error_contains(
+        &error,
+        &[
+            "LVDS2",
+            "1920x1080@75",
+            "does not offer any valid scale",
+            "available scales: NaN, -1, 0",
+        ],
+    );
+
+    let mut partially_valid = default_state();
+    partially_valid.logical_monitors[1].scale = 2.0;
+    let mode = mode_mut(&mut partially_valid, "LVDS2", "lvds2-1080p75");
+    mode.supported_scales = vec![f64::NAN, -1.0, 1.5];
+    mode.preferred_scale = 1.0;
+    let config = plan(
+        &partially_valid,
+        &[request("LVDS2").mode(res(1920, 1080, Some(75.0)))],
+    )
+    .expect("valid entries in a malformed scale list should still be usable");
+    let (logical, monitor) = monitor_for(&config, "LVDS2");
+    assert_eq!(monitor.mode_id, "lvds2-1080p75");
+    assert_eq!(logical.scale, 1.5);
+}
+
+#[test]
+fn explicit_same_as_without_mode_request_keeps_root_behavior() {
+    let state = default_state();
+    let config = plan(&state, &[request("LVDS2").same_as("LVDS1")])
+        .expect("same-as without mode request should plan");
+    assert_eq!(config.logical_monitors.len(), 1);
+    let logical = &config.logical_monitors[0];
+    assert!(logical.primary);
+    assert_eq!(
+        logical
+            .monitors
+            .iter()
+            .map(|monitor| (monitor.connector.as_str(), monitor.mode_id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("LVDS1", "lvds1-1080p60"), ("LVDS2", "lvds2-1080p75"),]
+    );
+    assert_single_primary(&config);
 }

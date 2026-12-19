@@ -85,43 +85,45 @@ work; the listing groups mirrored outputs under one geometry.
 
 ### F2 — Display configuration planner
 
-- [ ] Implement a pure planner that applies an ordered list of output clauses to
+- [x] Implement a pure planner that applies an ordered list of output clauses to
   the current state and returns a complete desired configuration without talking
   to D-Bus.
-- [ ] Mirroring (`--same-as`) merges outputs into one logical monitor. The
-  anchor output keeps its current/preferred/explicit mode; other members keep a
-  compatible current mode or select a compatible available mode. Incompatible
-  explicit modes produce an actionable error.
-- [ ] Extending (`--left-of`, `--right-of`, `--above`, `--below`, `--pos`)
+- [x] Mirroring: `--same-as` joins outputs into one logical monitor, and
+  existing mirror groups stay together unless a member is explicitly moved
+  (`--same-as`/relative/`--pos`) or disabled. Any member's explicit
+  `--mode`/`--auto` can drive the shared mode; other members keep a compatible
+  current mode or select a compatible available mode. Incompatible explicit
+  modes produce an actionable error.
+- [x] Extending (`--left-of`, `--right-of`, `--above`, `--below`, `--pos`)
   creates a separate logical monitor and computes coordinates from final logical
   sizes, including rotation and scale.
-- [ ] Modes: `--mode WxH`, `--mode WxH@Hz`, `--rate HZ`, and `--auto` (preferred
+- [x] Modes: `--mode WxH`, `--mode WxH@Hz`, `--rate HZ`, and `--auto` (preferred
   mode). Without `--rate`, choose the preferred mode for that resolution if
   marked, otherwise the highest refresh rate. With a rate, choose the closest
   available refresh rate within 1 Hz or report available rates.
-- [ ] Output controls: `--off`, `--primary`, `--rotate`, and `--scale`.
-- [ ] Enabling a disabled output without an explicit mode uses its preferred
+- [x] Output controls: `--off`, `--primary`, `--rotate`, and `--scale`.
+- [x] Enabling a disabled output without an explicit mode uses its preferred
   mode; if no position is given it is placed to the right of the rightmost
   logical monitor. Moving or resizing leaves explicit positioning to the user
   and never silently overlaps monitors.
-- [ ] Primary handling: the last explicit `--primary` wins; if the old primary
+- [x] Primary handling: the last explicit `--primary` wins; if the old primary
   is removed, promote the group that kept the old primary position/remaining
   primary member, otherwise the first remaining logical monitor. Exactly one
   active logical monitor is primary.
-- [ ] Preserve per-monitor underscanning by carrying `is-underscanning` state
+- [x] Preserve per-monitor underscanning by carrying `is-underscanning` state
   into `enable_underscanning`.
-- [ ] Enforce Muffin's layout validity rules: exactly one primary logical
+- [x] Enforce Muffin's layout validity rules: exactly one primary logical
   monitor; every logical monitor adjacent (edge-touching with overlap) to at
   least one other; no overlaps or gaps; bounding box anchored at `(0,0)` by
   translating the finished layout so its top-left is at the origin (which also
   makes `--left-of`/`--above` usable at the screen edge); and equal scales on
   all logical monitors when `global-scale-required` is reported.
-- [ ] Reject invalid plans with useful messages: unknown/disabled anchors,
+- [x] Reject invalid plans with useful messages: unknown/disabled anchors,
   duplicate output clauses, conflicting options, mirroring when unsupported,
   incompatible mirror modes/scales, positioning cycles, overlapping rectangles,
   non-adjacent/gapped rectangles, disabling every output, scale not supported
   by the chosen mode, and no matching mode/rate.
-- [ ] Detect a plan identical to the current state.
+- [x] Detect a plan identical to the current state.
 
 **Acceptance:** table-driven tests cover mirror, unmirror/extend, relative and
 absolute placement, resolution/rate/auto, disabled outputs, off, primary,
@@ -129,7 +131,7 @@ rotation, scale, multi-clause transactions, layout-mode geometry, no-op
 detection, and every error class above.
 
 **Verification:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-`cargo test`.
+`cargo test` (31 unit + 46 planner integration tests passing after QA fixes).
 
 ### F3 — Apply pipeline and xrandr-style configuration CLI
 

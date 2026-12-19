@@ -62,16 +62,37 @@ it when the capability is present could reset a non-default mode.
 ## D7 — Mirroring semantics
 
 **Decision:** `--same-as ANCHOR` joins the selected output to the anchor's
-logical monitor. If the anchor is active it keeps its current mode unless the
-anchor's own clause requests another mode; the selected output keeps its current
-mode when it produces the same logical size, otherwise the planner selects a
-compatible available mode. Explicitly requested incompatible modes are an
-error. In a mirror group, scale and rotation are shared logical-monitor
-properties; explicit values requested on any member must agree.
+logical monitor. **Existing mirror groups are sticky:** active outputs that are
+currently in the same logical monitor remain together unless a member has an
+explicit placement request (`--same-as`, `--left-of`/`--right-of`/`--above`/
+`--below`, or `--pos`) or is disabled with `--off`. Mode, `--auto`, `--primary`,
+`--rotate`, and `--scale` clauses do not split a mirror group.
+
+The group's canonical mode is chosen by priority: (1) the anchor/root's own
+mode request, (2) the first member (root first, then final member order) with a
+mode request (`--mode` or `--auto`), (3) the root's implicit mode (current when
+the root is active, else preferred, else first available). Non-requesting
+members keep their current mode if it supports the group scale and produces the
+canonical logical size; otherwise they auto-select a compatible mode (preferred,
+non-interlaced, highest refresh, original order). Members with explicit/`--auto`
+requests must match the canonical logical size and shared scale, or the plan
+errors with an actionable message.
+
+When a disabled member is not currently active, any stale `is-current` flag on
+its modes is ignored. Scale and rotation are shared logical-monitor properties;
+explicit values requested on any member must agree. `UnsupportedScale` names
+both the mode's output and the member that requested the scale.
 
 **Why:** Muffin models mirroring as multiple monitors in one logical monitor,
 each with its own mode and one shared scale/transform. Requiring identical
-physical modes is unnecessary, but logical sizes must match.
+physical modes is unnecessary, but logical sizes must match. Sticky membership
+means `cinnarandr --output DP-2 --mode 1920x1080 --primary` on an existing
+mirror behaves as users expect instead of splitting the pair and colliding at
+the same coordinates.
+
+*Correction:* a mirror group shares one scale, so two members must produce the
+same logical size at that same scale (for example both 2560x1440 at scale 2, or
+both 1920x1080 at scale 1).
 
 ## D8 — Enabling disabled outputs
 
@@ -87,6 +108,13 @@ one has that resolution, otherwise the highest refresh rate. With `--rate` or
 `WxH@Hz`, choose the closest refresh rate within 1.0 Hz, otherwise error and
 list the available rates. Interlaced modes are eligible like any other mode.
 `--auto` selects the mode marked preferred, falling back to the first mode.
+
+Implicit scale fallback (when no explicit `--scale` was requested and a new mode
+does not support the inherited/default scale) picks the mode's
+`preferred_scale`, then `1.0`, then the first valid supported scale. An empty
+`supported_scales` list is treated as unrestricted. A non-empty list with no valid positive
+supported scale is a `NoUsableScale` error rather than silently emitting an
+unsupported value.
 
 ## D10 — Geometry and layout modes
 
@@ -164,6 +192,19 @@ path. Non-blocking notes kept for later polish: the `Screen:` header omits
 bounds if a logical monitor is malformed, non-integer logical-mode rounding
 lacks a dedicated live check, and non-method zbus failures are labelled
 "protocol error".
+
+F2 QA (independent reviewer) passed with no blocking correctness bugs. Its 21
+scratch adversarial tests all passed. It exposed one real UX/semantic gap:
+existing mirror groups were split whenever a request touched only one member
+(e.g. changing that member's mode, scale, or primary), causing an overlap error.
+The fix made existing mirror groups sticky unless explicitly split by a
+placement clause or `--off`, and let an explicit/`--auto` mode on any member
+drive the group's canonical mode. The same fix addressed three low-severity
+notes: scale-error attribution names the requester, inactive members ignore
+stale `is-current` flags, and malformed non-empty supported-scale lists produce
+`NoUsableScale` instead of inventing scale 1.0. After the fix: 77 tests pass
+(31 unit + 46 planner integration), fmt and clippy clean. QA round 2 focuses on
+the revised sticky-group behavior.
 
 ## D16 — State decoding and display conventions
 
