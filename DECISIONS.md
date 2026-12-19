@@ -264,7 +264,45 @@ per-clause Clap errors lack the full `Usage`/`For more information` footer of
 top-level errors; and pre-scanned help/version flags win even when placed where
 a missing option value would otherwise be an error.
 
-## D18 — Out-of-scope options
+## D18 — F4 integration harness
+
+**Decision:** committed integration tests (`tests/dbus_mock.rs` with
+`tests/dbus_support/mod.rs`) use a per-test private `dbus-daemon` listening on
+an explicit `unix:path` inside a `cinnarandr-testbus-<pid>-<n>` directory
+(mode 0700), plus an in-process zbus mock of
+`org.cinnamon.Muffin.DisplayConfig` built from the normal fixture states. The
+bus child and socket directory are removed on drop, including on startup
+failures, and no test touches the developer's session bus. There are 18 mock
+tests covering listing, mirror/extend payloads, underscanning/None properties,
+layout-mode inclusion/omission, methods 0/1/2, temporary/dry-run/persistent
+no-op rules, stale retries with fresh serials (max 3), non-retryable errors,
+plan/usage/duplicate errors, and missing service.
+
+`scripts/e2e-nested-muffin.sh` builds the binary, re-execs itself inside
+`dbus-run-session`, starts a free-display `Xvfb` and nested Muffin 6.4.1 with
+two dummy monitors, and runs nine scenario groups (list/query/help/version,
+dry-run, mirror, sticky mirror mode change, extend right, multi-clause
+mode+primary+relative placement, disable/re-enable, persistent + immediate
+temporary cancel, error paths with unchanged state). It needs bash plus `cargo`,
+`dbus-run-session`, `Xvfb`, `muffin`, `gdbus`, `awk`, `grep`, and `mktemp`.
+Cleanup recursively terminates all Muffin descendants across all thread child
+lists, then Xvfb, and removes temp dirs. E2E bus noise is captured to a temp log
+and only printed on failure; activated AT-SPI/zenity services can still emit a
+couple of informational lines on stdout during the persistent step.
+
+F4 QA (independent reviewer) passed functionality and mutation checks (swapped
+method codes, omitted layout-mode, disabled retries, and broken mirror-group
+rendering were all caught; 20 repeated mock runs had no flakes; E2E passed from
+the repo, from `/tmp`, with forced display, stale locks, and failure paths).
+Its one blocking finding — each mock test leaked a `/tmp/dbus-*` socket because
+SIGKILL prevented dbus-daemon cleanup — was fixed by the explicit per-test
+socket directory above, along with the direct-inner-mode `CARGO_TARGET_DIR`
+fallback bug, all-thread descendant cleanup, a dependency preflight, stderr
+diagnostics, and a short post-cancel state recheck. After the fix: 117 tests
+pass (52 unit + 18 mock-bus + 47 planner), `/tmp/dbus-*` count is unchanged
+across `cargo test`, and all 9 E2E scenario groups pass.
+
+## D19 — Out-of-scope options
 
 **Decision:** no JSON output, no reflection option, no `--reflect`, no custom
 mode creation, and no Top-level `mirror`/`extend` subcommands. These were not

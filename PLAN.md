@@ -162,22 +162,28 @@ matrix). F4 adds the committed mock-bus and nested-Muffin suites.
 
 ### F4 — Integration verification
 
-- [ ] Add integration tests that start a private session bus and a mock
+- [x] Add integration tests that start a private session bus and a mock
   `org.cinnamon.Muffin.DisplayConfig` service, run the compiled binary against
   it, and assert recorded D-Bus calls and user-visible behavior for: listing,
   mirror/extend payloads, method selection, layout-mode preservation, stale
   serial retry, and error surfacing.
-- [ ] Add `scripts/e2e-nested-muffin.sh`, using the installed `Xvfb`,
+- [x] Add `scripts/e2e-nested-muffin.sh`, using the installed `Xvfb`,
   `dbus-run-session`, and `muffin --wayland --nested` with Muffin's dummy
   monitor manager (two outputs) to exercise the real service: list, dry-run,
   mirror, extend right, mode + primary, disable/re-enable, and a failing
   invalid-mode case.
-- [ ] Run the E2E script and record the result and any environment caveats.
+- [x] Run the E2E script and record the result and any environment caveats.
 
 **Acceptance:** `cargo test` passes with isolated mock-bus tests, and the E2E
 script passes against real Muffin 6.4.1 under Xvfb.
 
-**Verification:** `cargo test`; `scripts/e2e-nested-muffin.sh`.
+**Verification:** `cargo test` (117 tests: 52 unit + 18 mock-bus integration +
+47 planner integration); `scripts/e2e-nested-muffin.sh` (all 9 scenario groups
+pass against Muffin 6.4.1 on Xvfb). QA round 1 caught a `/tmp/dbus-*` socket
+leak in the mock harness and a direct-inner-mode `CARGO_TARGET_DIR` fallback
+bug; both were fixed. QA mutation checks (swapped method codes, omitted
+layout-mode, disabled retries, broken mirror-group rendering) were all caught
+by the suites.
 
 ### F5 — Documentation and final polish
 

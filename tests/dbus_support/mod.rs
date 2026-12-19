@@ -5,7 +5,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -240,19 +242,78 @@ impl Mock {
     }
 }
 
-/// A private `dbus-daemon --session` owned by one test. Kills and reaps the
-/// daemon on drop.
+static BUS_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn create_bus_dir() -> PathBuf {
+    let base = std::env::temp_dir();
+    let pid = std::process::id();
+    for _ in 0..100 {
+        let sequence = BUS_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = base.join(format!("cinnarandr-testbus-{pid}-{sequence}"));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
+            Ok(()) => return dir,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!(
+                "failed to create private bus directory {}: {error}",
+                dir.display()
+            ),
+        }
+    }
+    panic!(
+        "failed to create a unique private bus directory under {}",
+        base.display()
+    );
+}
+
+/// Removes the child daemon and its socket directory if `TestBus::start` fails
+/// or panics before transferring ownership to the returned `TestBus`.
+struct StartupCleanup {
+    child: Option<Child>,
+    dir: Option<PathBuf>,
+}
+
+impl Drop for StartupCleanup {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(dir) = self.dir.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// A private `dbus-daemon --session` owned by one test, listening on a socket
+/// inside a per-bus temporary directory. Kills and reaps the daemon and removes
+/// its socket directory on drop.
 pub struct TestBus {
     address: String,
     child: Child,
     _stdout: BufReader<ChildStdout>,
+    dir: PathBuf,
 }
 
 impl TestBus {
     pub fn start() -> Self {
-        let mut child = Command::new("dbus-daemon")
+        let dir = create_bus_dir();
+        let socket_path = dir.join("bus");
+        let address_arg = format!("unix:path={}", socket_path.display());
+        let mut guard = StartupCleanup {
+            child: None,
+            dir: Some(dir),
+        };
+        let child = Command::new("dbus-daemon")
             .args([
                 "--session",
+                "--address",
+                &address_arg,
                 "--print-address=1",
                 "--print-pid=1",
                 "--nofork",
@@ -262,7 +323,15 @@ impl TestBus {
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn private dbus-daemon");
-        let stdout = child.stdout.take().expect("dbus-daemon stdout");
+        let child_pid = child.id();
+        guard.child = Some(child);
+        let stdout = guard
+            .child
+            .as_mut()
+            .expect("daemon child stored in guard")
+            .stdout
+            .take()
+            .expect("dbus-daemon stdout");
         let mut reader = BufReader::new(stdout);
         let mut address = String::new();
         reader.read_line(&mut address).expect("read bus address");
@@ -270,7 +339,7 @@ impl TestBus {
         reader.read_line(&mut pid_line).expect("read bus pid");
         let address = address.trim().to_string();
         assert!(
-            address.starts_with("unix:"),
+            address.starts_with("unix:path="),
             "unexpected private bus address {address:?}"
         );
         let pid: u32 = pid_line
@@ -278,15 +347,16 @@ impl TestBus {
             .parse()
             .unwrap_or_else(|_| panic!("unexpected dbus-daemon pid line {pid_line:?}"));
         assert_eq!(
-            pid,
-            child.id(),
-            "dbus-daemon reported pid {pid} but child pid is {}",
-            child.id()
+            pid, child_pid,
+            "dbus-daemon reported pid {pid} but child pid is {child_pid}"
         );
+        let child = guard.child.take().expect("daemon child stored in guard");
+        let dir = guard.dir.take().expect("bus directory stored in guard");
         Self {
             address,
             child,
             _stdout: reader,
+            dir,
         }
     }
 
@@ -314,6 +384,7 @@ impl Drop for TestBus {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

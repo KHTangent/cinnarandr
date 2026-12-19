@@ -13,6 +13,12 @@ REPO_ROOT="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
 # The bus daemon and services it activates can be noisy on stderr, so keep that
 # stream in a temporary log and only print its tail if the run fails.
 if [[ "${CINNARANDR_E2E_INNER:-0}" != "1" ]]; then
+  for required_command in cargo dbus-run-session Xvfb muffin gdbus awk grep mktemp; do
+    if ! command -v "$required_command" >/dev/null 2>&1; then
+      echo "error: missing required command: $required_command" >&2
+      exit 1
+    fi
+  done
   echo "==> Building cinnarandr"
   cargo build --manifest-path "$REPO_ROOT/Cargo.toml"
   BIN="${CARGO_TARGET_DIR:-$REPO_ROOT/target}/debug/cinnarandr"
@@ -31,8 +37,8 @@ if [[ "${CINNARANDR_E2E_INNER:-0}" != "1" ]]; then
   status=$?
   set -e
   if [[ $status -ne 0 ]]; then
-    echo "---- private bus / activated-service log (last 40 lines) ----" >&2
-    tail -n 40 "$BUS_NOISE_LOG" >&2 || true
+    echo "---- private bus / activated-service log (last 250 lines) ----" >&2
+    tail -n 250 "$BUS_NOISE_LOG" >&2 || true
   fi
   exit "$status"
 fi
@@ -40,7 +46,7 @@ fi
 # ---------------------------------------------------------------------------
 # Inner invocation: DBUS_SESSION_BUS_ADDRESS points at dbus-run-session's bus.
 # ---------------------------------------------------------------------------
-BIN="${CINNARANDR_E2E_BIN:-${CARGO_TARGET_DIR:-$REPO_ROOT}/target/debug/cinnarandr}"
+BIN="${CINNARANDR_E2E_BIN:-${CARGO_TARGET_DIR:-$REPO_ROOT/target}/debug/cinnarandr}"
 if [[ ! -x "$BIN" ]]; then
   echo "error: cinnarandr binary not found at $BIN" >&2
   exit 1
@@ -70,13 +76,14 @@ process_alive() {
 }
 
 collect_tree() {
-  local pid="$1" children_file child
-  children_file="/proc/$pid/task/$pid/children"
-  if [[ -r "$children_file" ]]; then
-    for child in $(<"$children_file"); do
+  local pid="$1" children_file child children
+  for children_file in /proc/"$pid"/task/*/children; do
+    [[ -r "$children_file" ]] || continue
+    children="$(<"$children_file")" || continue
+    for child in $children; do
       collect_tree "$child"
     done
-  fi
+  done
   TREE_PIDS+=("$pid")
 }
 
@@ -106,13 +113,13 @@ stop_process() {
 print_failure_diagnostics() {
   [[ "$DIAGNOSTICS_PRINTED" == "1" ]] && return 0
   DIAGNOSTICS_PRINTED=1
-  echo "---- E2E failure diagnostics ----"
+  echo "---- E2E failure diagnostics ----" >&2
   local name logfile
   for name in xvfb muffin; do
     logfile="$TMPDIR_E2E/${name}.log"
     if [[ -s "$logfile" ]]; then
-      echo "----- ${name}.log (last 60 lines) -----"
-      tail -n 60 "$logfile" || true
+      echo "----- ${name}.log (last 60 lines) -----" >&2
+      tail -n 60 "$logfile" >&2 || true
     fi
   done
 }
@@ -144,14 +151,14 @@ QUERY_FILE="$TMPDIR_E2E/query.txt"
 QUERY_ERR_FILE="$TMPDIR_E2E/query.err"
 
 fail() {
-  echo "FAIL: $*"
+  echo "FAIL: $*" >&2
   if [[ -s "$STDOUT_FILE" ]]; then
-    echo "--- last stdout ---"
-    cat "$STDOUT_FILE" || true
+    echo "--- last stdout ---" >&2
+    cat "$STDOUT_FILE" >&2 || true
   fi
   if [[ -s "$STDERR_FILE" ]]; then
-    echo "--- last stderr ---"
-    cat "$STDERR_FILE" || true
+    echo "--- last stderr ---" >&2
+    cat "$STDERR_FILE" >&2 || true
   fi
   exit 1
 }
@@ -478,8 +485,11 @@ expect_stderr_empty "persistent mirror"
 require_stdout "Persistent configuration applied" "persistent mirror"
 require_stdout "Keep these display settings?" "persistent mirror"
 
-# Immediately issue a temporary change so Muffin's confirmation timer is
-# cancelled rather than waiting for its 20-second revert timeout.
+# Immediately issue a temporary change so Muffin cancels its 20-second revert
+# timer instead of waiting for the timeout. In a nested session without
+# Cinnamon, Muffin may spawn a fallback zenity confirmation dialog as a child
+# process; the temporary apply cancels the timer, while any lingering dialog
+# process is reaped by the cleanup trap.
 run_cli --output LVDS1 --right-of LVDS2
 expect_status 0 "cancel persistent confirmation"
 expect_stderr_empty "cancel persistent confirmation"
@@ -491,7 +501,12 @@ require_query "LVDS2 connected 1920x1080+0+0" "after cancelling persistent confi
 require_query "LVDS1 connected 1920x1080+1920+0" "after cancelling persistent confirmation"
 require_monitor_contains "LVDS2" "primary" "after cancelling persistent confirmation"
 forbid_monitor_contains "LVDS1" "primary" "after cancelling persistent confirmation"
-echo "    ok: persistent mirror applied; temporary apply cancelled confirmation cleanly"
+take_snapshot
+sleep 0.3
+refresh_state "shortly after cancelling persistent confirmation"
+expect_logical_count 2 "shortly after cancelling persistent confirmation"
+assert_state_unchanged "shortly after cancelling persistent confirmation"
+echo "    ok: persistent mirror applied; temporary apply cancelled the pending revert timer"
 
 # ---------------------------------------------------------------------------
 # 9. Error paths leave the display state untouched.
