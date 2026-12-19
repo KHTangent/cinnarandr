@@ -1,3 +1,5 @@
+**Warning**: This tool is entirely vibecoded, with minimal oversight. It works for my use cases, but be careful if you use it yourself.
+
 # cinnarandr
 
 `cinnarandr` is an `xrandr`-style command-line tool for configuring displays on Cinnamon Wayland. It talks directly to Muffin's `org.cinnamon.Muffin.DisplayConfig` D-Bus service on the session bus, so it needs no background daemon and no wlroots or X11 layer. The primary use case is binding keyboard shortcuts to switch two monitors between mirrored and extended layouts.
