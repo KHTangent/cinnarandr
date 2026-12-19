@@ -66,14 +66,14 @@ Per-output options: `--mode WxH[@Hz]`, `--rate HZ`, `--auto`, `--off`,
 
 ### F1 — CLI foundation and display listing
 
-- [ ] Parse the command line with `clap`, including help/version and the
+- [x] Parse the command line with `clap`, including help/version and the
   default list action, using a parser that can be unit tested without spawning
   the process.
-- [ ] Read `GetCurrentState` from Muffin over the session bus into a typed model.
-- [ ] Render an `xrandr`-like listing: outputs, active/disabled state, current
+- [x] Read `GetCurrentState` from Muffin over the session bus into a typed model.
+- [x] Render an `xrandr`-like listing: outputs, active/disabled state, current
   mode and refresh rate, geometry, rotation, scale, primary status, mirror
   groups, monitor identity, and available modes with current/preferred markers.
-- [ ] Give a helpful error when Muffin's service is unavailable or returns an
+- [x] Give a helpful error when Muffin's service is unavailable or returns an
   error.
 
 **Acceptance:** with a fixture or mock service, `cinnarandr` lists every
@@ -110,11 +110,17 @@ work; the listing groups mirrored outputs under one geometry.
   active logical monitor is primary.
 - [ ] Preserve per-monitor underscanning by carrying `is-underscanning` state
   into `enable_underscanning`.
+- [ ] Enforce Muffin's layout validity rules: exactly one primary logical
+  monitor; every logical monitor adjacent (edge-touching with overlap) to at
+  least one other; no overlaps or gaps; bounding box anchored at `(0,0)` by
+  translating the finished layout so its top-left is at the origin (which also
+  makes `--left-of`/`--above` usable at the screen edge); and equal scales on
+  all logical monitors when `global-scale-required` is reported.
 - [ ] Reject invalid plans with useful messages: unknown/disabled anchors,
   duplicate output clauses, conflicting options, mirroring when unsupported,
   incompatible mirror modes/scales, positioning cycles, overlapping rectangles,
-  disabling every output, scale not supported by the chosen mode, and no
-  matching mode/rate.
+  non-adjacent/gapped rectangles, disabling every output, scale not supported
+  by the chosen mode, and no matching mode/rate.
 - [ ] Detect a plan identical to the current state.
 
 **Acceptance:** table-driven tests cover mirror, unmirror/extend, relative and

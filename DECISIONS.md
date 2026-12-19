@@ -119,14 +119,63 @@ are displayed but cannot be set directly by this CLI.
 plan that leaves multiple monitors in one logical monitor is rejected before
 D-Bus.
 
-## D14 — Test infrastructure
+## D14 — Muffin layout validity rules
+
+**Decision (discovered from Muffin 6.4.1 source while preparing F2):** the
+planner enforces the same structural rules as
+`meta_verify_monitors_config` / `meta_verify_logical_monitor_config`:
+
+- Exactly one logical monitor is primary.
+- Logical monitors do not overlap and must have positive area.
+- Every logical monitor must be edge-adjacent to at least one other logical
+  monitor when there is more than one; gaps and corner-only contact are
+  rejected. Relative placement options always produce adjacent rectangles; an
+  explicit `--pos` layout with a gap gets a clear error.
+- The bounding box's top-left must be `(0,0)`. Because relative commands such as
+  `--output B --left-of A` naturally produce negative coordinates, the planner
+  resolves the layout first and then translates all logical monitors by the
+  same offset so the top-left is at the origin. Relative positions are
+  preserved; `--pos` values are in the same translated coordinate space.
+- Muffin rejects negative positions and offset layouts, so `--pos` is
+  normalized with the rest of the layout rather than allowing an invalid plan.
+- If `global-scale-required` is true, all logical monitors must use the same
+  scale; conflicting scales are rejected with a clear error.
+
+## D15 — Test infrastructure
 
 **Decision:** the product owner installed `xvfb` so the project can run a real
 nested Muffin instance with two dummy monitors under `Xvfb` and a private
 `dbus-run-session` bus. Mock D-Bus tests use a private `dbus-daemon` per test so
 they never touch the developer's session bus.
 
-## D15 — Out-of-scope options
+The working nested-Muffin recipe on this machine is:
+`Xvfb :97 -screen 0 1280x1024x24 -nolisten tcp` plus
+`MUTTER_DEBUG_NUM_DUMMY_MONITORS=2 MUTTER_DEBUG_DUMMY_MODE_SPECS=1920x1080@60:1280x720@60:800x600@60`
+and `muffin --wayland --nested --no-x11 --sm-disable` inside
+`dbus-run-session`. Do **not** set `META_DUMMY_MONITORS`: in Muffin 6.4.1 it
+forces the dummy manager a second time and segfaults in
+`meta_backend_get_settings` during init. Nested Muffin already uses the dummy
+monitor manager, so the `MUTTER_DEBUG_*` tuning variables work without it.
+
+F1 QA (independent reviewer) passed with no blocking defects: 24 tests,
+fmt/clippy clean, real nested-Muffin listing verified for two outputs, mirror
+(including rotation), physical layout-mode geometry, and the no-service error
+path. Non-blocking notes kept for later polish: the `Screen:` header omits
+bounds if a logical monitor is malformed, non-integer logical-mode rounding
+lacks a dedicated live check, and non-method zbus failures are labelled
+"protocol error".
+
+## D16 — State decoding and display conventions
+
+**Decision:** `GetCurrentState` is decoded with typed tuple deserialization.
+Wrong-typed known properties and unknown transform/layout-mode codes are hard
+decode errors naming the offending property or value; unknown property keys
+are ignored. Flipped transforms (4–7) are modeled and rendered but cannot be set
+by the CLI. The `primary` marker is shown for every member of a primary logical
+monitor because Muffin attaches `primary` to the logical monitor, not to an
+individual member. Layout mode 3 renders as `logical-ui-scaling`.
+
+## D17 — Out-of-scope options
 
 **Decision:** no JSON output, no reflection option, no `--reflect`, no custom
 mode creation, and no Top-level `mirror`/`extend` subcommands. These were not
