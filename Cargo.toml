@@ -9,3 +9,6 @@ keywords = ["cinnamon", "wayland", "xrandr", "muffin", "display"]
 categories = ["command-line-utilities"]
 
 [dependencies]
+clap = { version = "=4.6.10", features = ["derive"] }
+thiserror = "=2.0.21"
+zbus = "=5.15.0"

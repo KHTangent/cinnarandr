@@ -1,0 +1,6 @@
+//! Library interface for the `cinnarandr` command-line tool.
+
+pub mod cli;
+pub mod model;
+pub mod muffin;
+pub mod render;
