@@ -177,26 +177,38 @@ matrix). F4 adds the committed mock-bus and nested-Muffin suites.
 **Acceptance:** `cargo test` passes with isolated mock-bus tests, and the E2E
 script passes against real Muffin 6.4.1 under Xvfb.
 
-**Verification:** `cargo test` (117 tests: 52 unit + 18 mock-bus integration +
-47 planner integration); `scripts/e2e-nested-muffin.sh` (all 9 scenario groups
-pass against Muffin 6.4.1 on Xvfb). QA round 1 caught a `/tmp/dbus-*` socket
-leak in the mock harness and a direct-inner-mode `CARGO_TARGET_DIR` fallback
-bug; both were fixed. QA mutation checks (swapped method codes, omitted
-layout-mode, disabled retries, broken mirror-group rendering) were all caught
-by the suites.
+**Verification:** `cargo test` (118 tests after F5's added help test: 53 unit +
+18 mock-bus integration + 47 planner integration); `scripts/e2e-nested-muffin.sh`
+(all 9 scenario groups pass against Muffin 6.4.1 on Xvfb). QA round 1 caught a
+`/tmp/dbus-*` socket leak in the mock harness and a direct-inner-mode
+`CARGO_TARGET_DIR` fallback bug; both were fixed. QA mutation checks (swapped
+method codes, omitted layout-mode, disabled retries, broken mirror-group
+rendering) were all caught by the suites.
 
 ### F5 — Documentation and final polish
 
-- [ ] README: what the project is, implemented features, prerequisites, build
+- [x] README: what the project is, implemented features, prerequisites, build
   and install, command reference with shortcut examples, persistence/dialog
   behavior, architecture and directory map, how to add the next feature,
   testing instructions, known limitations, and MIT license.
-- [ ] Cross-cutting review for naming, duplication, dead code, error handling,
+- [x] Cross-cutting review for naming, duplication, dead code, error handling,
   and consistency; update `PLAN.md` and `DECISIONS.md`.
-- [ ] Confirm build, fmt, clippy, unit/integration tests, and E2E all pass; no
+- [x] Confirm build, fmt, clippy, unit/integration tests, and E2E all pass; no
   unresolved TODOs without a recorded decision.
 
-**Verification:** all commands in the verification section below.
+**Delivered:** `README.md` covers usage, keyboard shortcuts, mirroring, layout
+rules, persistence, architecture/extending, testing, and limitations. Help now
+states the temporary default and key conflicts, and `-h` prints short help while
+`--help` prints long help with examples. QA round 1 found no blocking defects;
+its six small README precision notes were applied (enable-mode wording for
+mirror members, `--pos` sign syntax, primary fallback wording, HDMI-1 example
+assumption, absent-resolution error wording, and next-feature hook names).
+
+**Verification:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+`cargo test` (118 passing: 53 unit + 18 mock-bus + 47 planner),
+`scripts/e2e-nested-muffin.sh` (9/9 groups passing), and
+`cargo install --path . --root <tmp>` + installed binary `--version`/`-h`/`--help`
+verified by QA.
 
 ## Milestones and order
 

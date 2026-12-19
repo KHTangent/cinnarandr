@@ -264,6 +264,13 @@ per-clause Clap errors lack the full `Usage`/`For more information` footer of
 top-level errors; and pre-scanned help/version flags win even when placed where
 a missing option value would otherwise be an error.
 
+**F5 follow-up:** the help text now states the temporary default, the method
+numbers, and the key global/per-clause conflicts, and `-h` prints Clap short
+help while `--help` prints long help with examples. The per-clause error footer
+and pre-scanned help/version precedence remain as recorded non-blocking
+observations; README documents that help/version may appear anywhere and that
+help wins over version.
+
 ## D18 — F4 integration harness
 
 **Decision:** committed integration tests (`tests/dbus_mock.rs` with
@@ -298,12 +305,36 @@ Its one blocking finding — each mock test leaked a `/tmp/dbus-*` socket becaus
 SIGKILL prevented dbus-daemon cleanup — was fixed by the explicit per-test
 socket directory above, along with the direct-inner-mode `CARGO_TARGET_DIR`
 fallback bug, all-thread descendant cleanup, a dependency preflight, stderr
-diagnostics, and a short post-cancel state recheck. After the fix: 117 tests
-pass (52 unit + 18 mock-bus + 47 planner), `/tmp/dbus-*` count is unchanged
-across `cargo test`, and all 9 E2E scenario groups pass.
+diagnostics, and a short post-cancel state recheck. After the fix: 118 tests
+pass in the final suite (53 unit including F5's help test + 18 mock-bus + 47
+planner), `/tmp/dbus-*` count is unchanged across `cargo test`, and all 9 E2E
+scenario groups pass.
 
 ## D19 — Out-of-scope options
 
 **Decision:** no JSON output, no reflection option, no `--reflect`, no custom
 mode creation, and no Top-level `mirror`/`extend` subcommands. These were not
 requested and would enlarge the CLI surface without serving the core shortcuts.
+
+## D20 — F5 documentation and final state
+
+**Decision:** `README.md` is the user and developer entry point: features,
+requirements/install, command reference, keyboard-shortcut recipes, mirroring
+and Muffin layout rules, persistence/confirmation behavior and save path,
+architecture and extension guide, D-Bus contract/invariants, testing, known
+limitations, and MIT license. CLI help was polished to describe defaults and
+conflicts; `-h` is short help and `--help` is long help with examples.
+
+**Final verification:** `cargo fmt --check`, `cargo clippy --all-targets -- -D
+warnings`, `cargo test` (118 tests: 53 unit + 18 mock-bus + 47 planner), and
+`scripts/e2e-nested-muffin.sh` (9/9 groups against real Muffin 6.4.1) all pass.
+QA also installed the crate with `cargo install --path . --root <tmp>`, ran the
+installed binary's help/version successfully, checked the package file list
+(README, LICENSE, sources, tests, script included), and found no source/test
+TODOs, no debug macros, and no non-test `unwrap`/`expect` calls. The README
+accuracy audit found all substantive claims accurate; six small precision
+notes (mirror-member enable mode, `--pos` sign syntax, primary fallback
+wording, an extra example connector assumption, absent-resolution error
+wording, and next-feature hook names) were applied before the final commit.
+No unresolved TODO comments or known blocking limitations remain beyond the
+explicitly documented limitations in the README.

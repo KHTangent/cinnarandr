@@ -119,13 +119,13 @@ Per-output options:
 
 | Option | Description and constraints |
 | --- | --- |
-| `--mode WxH[@HZ]` | Choose a mode by resolution and optional refresh rate. Without `@HZ`, uses the mode marked preferred at that resolution if Muffin marks one, otherwise the highest refresh rate (non-interlaced wins ties). With `@HZ`, picks the closest refresh rate within 1.0 Hz, or errors listing available rates. Conflicts with `--auto`; cannot use `--mode WxH@HZ` together with `--rate`. |
+| `--mode WxH[@HZ]` | Choose a mode by resolution and optional refresh rate. Without `@HZ`, uses the mode marked preferred at that resolution if Muffin marks one, otherwise the highest refresh rate (non-interlaced wins ties). With `@HZ`, picks the closest refresh rate within 1.0 Hz, or errors listing available rates for that resolution (or available resolutions when the WxH itself is absent). Conflicts with `--auto`; cannot use `--mode WxH@HZ` together with `--rate`. |
 | `--rate HZ` | Refresh rate for `--mode WxH`. Requires `--mode` without `@HZ`; value must be a finite positive number. |
 | `--auto` | Use the preferred mode, falling back to the first available mode. Conflicts with `--mode` and `--rate`. |
 | `--off` | Disable the output. Cannot be combined with any other per-output option. At least one output must remain active. |
 | `--same-as OUTPUT` | Mirror with `OUTPUT`: join its logical monitor. |
 | `--left-of OUTPUT`, `--right-of OUTPUT`, `--above OUTPUT`, `--below OUTPUT` | Place this output immediately on that side of `OUTPUT`'s final logical monitor (edge-adjacent; left/right align top edges, above/below align left edges). |
-| `--pos XxY` | Request absolute layout coordinates as signed decimal integers (for example `1920x0` or `-100x0`). Coordinates are translated along with the rest of the final layout so its bounding box starts at `(0,0)`. Overlaps and gaps are rejected. |
+| `--pos XxY` | Request absolute layout coordinates as decimal integers with an optional leading `-` (for example `1920x0` or `-100x0`; a leading `+` is not accepted). Coordinates are translated along with the rest of the final layout so its bounding box starts at `(0,0)`. Overlaps and gaps are rejected. |
 | `--primary` | Make this output's logical monitor primary. The last explicit `--primary` wins; exactly one logical monitor is always primary. |
 | `--rotate normal\|left\|right\|inverted` | Set rotation (name matching is case-insensitive and whitespace-trimmed). `left` is 90° counter-clockwise, `right` is 270° counter-clockwise, and `inverted` is 180°. Flip transforms are reported by Muffin but cannot be set with this flag. |
 | `--scale FACTOR` | Set a finite positive logical scale (for example `1.5`). The chosen mode must support the scale. |
@@ -154,7 +154,7 @@ The dry-run summary shows each logical monitor's `(x, y)`, scale, rotation, `pri
 
 ## Recipes and keyboard shortcuts
 
-Use the connector names reported by `cinnarandr`; the examples below assume `DP-1` and `DP-2` exist.
+Use the connector names reported by `cinnarandr`; the examples below assume `DP-1` and `DP-2` exist, and `HDMI-1` exists for the disable/re-enable examples.
 
 ### Common commands
 
@@ -246,14 +246,14 @@ Muffin models a logical monitor as one or more physical monitors with a shared p
 - Muffin's layout validity rules are enforced: logical monitors must have positive area, must not overlap, and with more than one monitor each must be edge-adjacent (sharing a positive-length edge) to another. Gaps and corner-only contact are rejected.
 - Relative options (`--left-of`, `--right-of`, etc.) compute coordinates from final logical sizes, including rotation and scale, so they naturally produce adjacent layouts.
 - The final layout's bounding box is translated so its top-left is at `(0,0)`. `--pos` coordinates are in that same coordinate space and translated with the rest of the layout; an explicit `--pos` layout with a gap is rejected.
-- Exactly one logical monitor is primary. Explicit `--primary` flags are applied in order (last one wins). When the old primary is removed or split, primary follows the old primary position/group heuristics, then the first remaining member/group; the planner always emits one primary.
+- Exactly one logical monitor is primary. Explicit `--primary` flags are applied in order (last one wins). When the old primary is removed or split, primary stays with the group that inherited the old primary position without an explicit placement; failing that, it follows the first surviving member of the old primary group; failing that, it goes to the first group in final layout order (top-to-bottom, then left-to-right). The planner always emits exactly one primary.
 - If Muffin reports `global-scale-required = true`, all logical monitors must use the same scale or the plan is rejected.
 
 ### Enabling disabled outputs
 
 Any non-`--off` clause for a disabled output enables it:
 
-- Without `--mode` or `--auto`, it uses the preferred mode (falling back to the first available mode).
+- For a standalone output without `--mode` or `--auto`, it uses the preferred mode (falling back to the first available mode). A disabled output enabled as a mirror member instead selects a mode compatible with the group's canonical logical size (preferring its preferred mode, then non-interlaced, then highest refresh).
 - Without an explicit placement (`--same-as`, relative option, or `--pos`), it is placed immediately to the right of the rightmost logical monitor, aligned with that monitor's top edge, so it cannot silently overlap existing displays.
 - Stale `is-current` flags on modes of currently inactive outputs are ignored.
 
@@ -317,7 +317,7 @@ src/main.rs
 
 A feature usually touches these layers in order:
 
-1. **CLI (`src/cli.rs`)**: add the flag/field to `HelpArgs` (so it appears in help), and for per-output options to `ClauseArgs` and `OutputClause` (or global pre-scan state on `ConfigCommand`). Update `to_request()` / `requests()`. Add unit tests for parsing, conflicts, invalid values, and help output if the help contract changes.
+1. **CLI (`src/cli.rs`)**: add the flag/field to `HelpArgs` (so it appears in help); for per-output options also add it to `ClauseArgs`, `into_output_clause`, `OutputClause`, and `is_per_output_option` (which recognizes per-output options written before `--output` for a clearer error). A new global flag goes through the pre-scan in `parse_from` into `ConfigCommand`. Update `to_request()` / `requests()`. Add unit tests for parsing, conflicts, invalid values, and help output if the help contract changes.
 2. **Planner (`src/planner.rs`, `tests/planner.rs`)**: add fields to `OutputRequest`/`PlannedConfig` as needed, validate them in `validate_requests`, implement semantics in `plan`/`build_group_plans`, and update `is_noop` if the feature affects state comparison. Add focused planner tests for success, no-op, interactions with mirror groups, and every error class. If fixtures need new state shapes, add helpers in `tests/common/mod.rs`.
 3. **Protocol (`src/muffin.rs`, `tests/dbus_support/mod.rs`, `tests/dbus_mock.rs`)**: update raw types/decode/encode for new D-Bus properties or methods, and update the mock's `raw_state`/`Mock` so mock tests mirror Muffin's wire format. Extend the signature unit tests and add payload/recorded-call tests.
 4. **Rendering (`src/render.rs`)**: add listing or dry-run summary output and unit tests. Keep formatting stable and non-panicking for missing/odd values.
