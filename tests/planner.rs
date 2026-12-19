@@ -1792,3 +1792,21 @@ fn explicit_same_as_without_mode_request_keeps_root_behavior() {
     );
     assert_single_primary(&config);
 }
+
+#[test]
+fn self_same_as_keeps_existing_mirror_group_together() {
+    let state = mirrored_state();
+    let config =
+        plan(&state, &[request("LVDS1").same_as("LVDS1")]).expect("self same-as should be a no-op");
+    assert_eq!(config.logical_monitors.len(), 1);
+    assert_eq!(
+        config.logical_monitors[0]
+            .monitors
+            .iter()
+            .map(|monitor| monitor.connector.as_str())
+            .collect::<Vec<_>>(),
+        vec!["LVDS1", "LVDS2"]
+    );
+    assert!(config.is_noop(&state));
+    assert_single_primary(&config);
+}

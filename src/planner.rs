@@ -963,10 +963,15 @@ fn build_raw_groups(
     // Sticky membership: active outputs that are not explicitly leaving their
     // current logical monitor stay grouped together. A placement clause
     // (SameAs/Relative/Absolute) marks its output as departing; mode, primary,
-    // rotate, and scale clauses do not split an existing mirror group.
+    // rotate, and scale clauses do not split an existing mirror group. A
+    // self-`--same-as` is a no-op, so it does not make the output depart.
     let departing: HashSet<&str> = requests
         .iter()
-        .filter(|request| request.placement.is_some())
+        .filter(|request| {
+            request.placement.as_ref().is_some_and(|placement| {
+                !matches!(placement, Placement::SameAs(anchor) if anchor == &request.output)
+            })
+        })
         .map(|request| request.output.as_str())
         .collect();
     for logical in &state.logical_monitors {

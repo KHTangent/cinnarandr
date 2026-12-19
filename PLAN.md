@@ -131,7 +131,7 @@ rotation, scale, multi-clause transactions, layout-mode geometry, no-op
 detection, and every error class above.
 
 **Verification:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-`cargo test` (31 unit + 46 planner integration tests passing after QA fixes).
+`cargo test` (31 unit + 47 planner integration tests passing after QA fixes).
 
 ### F3 — Apply pipeline and xrandr-style configuration CLI
 

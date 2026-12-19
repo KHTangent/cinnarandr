@@ -203,8 +203,13 @@ drive the group's canonical mode. The same fix addressed three low-severity
 notes: scale-error attribution names the requester, inactive members ignore
 stale `is-current` flags, and malformed non-empty supported-scale lists produce
 `NoUsableScale` instead of inventing scale 1.0. After the fix: 77 tests pass
-(31 unit + 46 planner integration), fmt and clippy clean. QA round 2 focuses on
-the revised sticky-group behavior.
+(31 unit + 46 planner integration), fmt and clippy clean. QA round 2 focused on
+the revised sticky-group behavior: 20 directed scratch tests plus 12,000
+randomized request/state combinations all passed with no invariant violations
+or panics. One low-severity note (self-`--same-as` inside an existing mirror
+caused an overlap error) was fixed by treating self-`--same-as` as staying in
+place; a dedicated test covers it, bringing the suite to 78 tests (31 unit + 47
+planner integration).
 
 ## D16 — State decoding and display conventions
 
