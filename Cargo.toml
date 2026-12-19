@@ -1,0 +1,11 @@
+[package]
+name = "cinnarandr"
+version = "0.1.0"
+edition = "2021"
+description = "An xrandr-style CLI for configuring displays on Cinnamon Wayland via Muffin's D-Bus API"
+license = "MIT"
+readme = "README.md"
+keywords = ["cinnamon", "wayland", "xrandr", "muffin", "display"]
+categories = ["command-line-utilities"]
+
+[dependencies]
