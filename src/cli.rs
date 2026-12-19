@@ -17,7 +17,20 @@ available modes, and the current logical layout.
 
 To configure displays, repeat --output <OUTPUT> and follow each output with its \
 options. Per-output options apply to the preceding --output clause. --persistent \
-and --dry-run are global and may appear before, between, or after output clauses.";
+and --dry-run are global and may appear before, between, or after output clauses.
+
+Changes are temporary by default (Muffin method 1). --persistent saves the layout \
+(Muffin method 2; Cinnamon asks for confirmation). --dry-run validates without \
+applying (Muffin method 0).
+
+Conflicts and requirements:
+  --persistent and --dry-run cannot be combined; either requires at least one \
+--output clause.
+  --query cannot be combined with --output.
+  Within an output clause, placement options (--same-as, --left-of, --right-of, \
+--above, --below, --pos) are mutually exclusive.
+  --off cannot be combined with any other per-output option.
+  --rate requires --mode without @RATE; --auto conflicts with --mode and --rate.";
 
 const USAGE: &str = "\
 cinnarandr [--query]
@@ -42,18 +55,18 @@ Examples:
     about = "An xrandr-style CLI for configuring displays on Cinnamon Wayland",
     long_about = LONG_ABOUT,
     override_usage = USAGE,
-    after_help = EXAMPLES
+    after_long_help = EXAMPLES
 )]
 struct HelpArgs {
-    /// List connected outputs, available modes, and the current layout
+    /// List connected outputs, available modes, and the current layout (default with no arguments)
     #[arg(short = 'q', long = "query", help_heading = "Global options")]
     query: bool,
 
-    /// Apply persistently (Muffin method 2; shows Cinnamon's confirmation dialog)
+    /// Save the configuration persistently (Muffin method 2; asks for confirmation; default is temporary)
     #[arg(long = "persistent", help_heading = "Global options")]
     persistent: bool,
 
-    /// Validate without applying changes (Muffin method 0)
+    /// Validate without applying (Muffin method 0; cannot be combined with --persistent)
     #[arg(long = "dry-run", help_heading = "Global options")]
     dry_run: bool,
 
@@ -364,12 +377,17 @@ fn command_error(kind: ErrorKind, message: impl Into<String>) -> clap::Error {
     command.error(kind, message.into())
 }
 
-fn display_help_error() -> clap::Error {
+fn display_help_error(long: bool) -> clap::Error {
     let mut command = build_command();
-    match command.try_get_matches_from_mut(["cinnarandr", "--help"]) {
+    let flag = if long { "--help" } else { "-h" };
+    match command.try_get_matches_from_mut(["cinnarandr", flag]) {
         Err(error) => error,
         Ok(_) => {
-            let help = command.render_help().to_string();
+            let help = if long {
+                command.render_long_help().to_string()
+            } else {
+                command.render_help().to_string()
+            };
             clap::Error::raw(ErrorKind::DisplayHelp, help)
         }
     }
@@ -384,10 +402,6 @@ fn display_version_error() -> clap::Error {
             format!("cinnarandr {}", env!("CARGO_PKG_VERSION")),
         ),
     }
-}
-
-fn is_help_flag(token: &str) -> bool {
-    token == "--help" || token == "-h"
 }
 
 fn is_version_flag(token: &str) -> bool {
@@ -487,8 +501,10 @@ where
         })
         .collect::<Result<Vec<String>, clap::Error>>()?;
 
-    if tokens.iter().any(|token| is_help_flag(token)) {
-        return Err(display_help_error());
+    let has_long_help = tokens.iter().any(|token| token == "--help");
+    let has_short_help = tokens.iter().any(|token| token == "-h");
+    if has_long_help || has_short_help {
+        return Err(display_help_error(has_long_help));
     }
     if tokens.iter().any(|token| is_version_flag(token)) {
         return Err(display_version_error());
@@ -771,8 +787,10 @@ mod tests {
     }
 
     #[test]
-    fn help_text_lists_options_usage_and_examples() {
+    fn long_help_lists_options_usage_conflicts_and_examples() {
         let error = parse(&["cinnarandr", "--help"]).expect_err("help is an error");
+        assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+        assert_eq!(error.exit_code(), 0);
         let text = error.to_string();
         for expected in [
             "Usage:",
@@ -795,18 +813,104 @@ mod tests {
             "--primary",
             "--rotate <normal|left|right|inverted>",
             "--scale <FACTOR>",
+            "temporary by default",
+            "Muffin method 1",
+            "Muffin method 2",
+            "Muffin method 0",
+            "cannot be combined",
+            "requires at least one --output",
+            "--query cannot be combined with --output",
+            "mutually exclusive",
+            "cannot be combined with any other per-output option",
+            "--rate requires --mode without @RATE",
+            "--auto conflicts with --mode and --rate",
             "Examples:",
             "cinnarandr --output DP-1 --same-as DP-2",
             "cinnarandr --output DP-1 --right-of DP-2",
             "cinnarandr --output DP-1 --mode 1920x1080 --primary",
             "cinnarandr --output HDMI-1 --off",
             "cinnarandr --persistent --output DP-1 --same-as DP-2",
+            "cinnarandr --dry-run --output DP-1 --mode 1920x1080@60",
         ] {
             assert!(
                 text.contains(expected),
-                "help should contain {expected:?}:\n{text}"
+                "long help should contain {expected:?}:\n{text}"
             );
         }
+    }
+
+    #[test]
+    fn short_help_is_a_real_overview_not_the_long_help() {
+        let error = parse(&["cinnarandr", "-h"]).expect_err("short help is an error");
+        assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+        assert_eq!(error.exit_code(), 0);
+        let text = error.to_string();
+        for expected in [
+            "Usage:",
+            "cinnarandr [--query]",
+            "--output <OUTPUT>",
+            "--query",
+            "--persistent",
+            "--dry-run",
+            "--mode <WxH[@HZ]>",
+            "--rate <HZ>",
+            "--auto",
+            "--off",
+            "--same-as <OUTPUT>",
+            "--left-of <OUTPUT>",
+            "--right-of <OUTPUT>",
+            "--above <OUTPUT>",
+            "--below <OUTPUT>",
+            "--pos <XxY>",
+            "--primary",
+            "--rotate <normal|left|right|inverted>",
+            "--scale <FACTOR>",
+            "default with no arguments",
+            "default is temporary",
+            "cannot be combined with --persistent",
+        ] {
+            assert!(
+                text.contains(expected),
+                "short help should contain {expected:?}:\n{text}"
+            );
+        }
+        assert!(
+            !text.contains("see a summary with '-h'"),
+            "short help must not point back to itself:\n{text}"
+        );
+        assert!(
+            !text.contains("Examples:"),
+            "examples are long-help only:\n{text}"
+        );
+        assert!(
+            !text.contains("Changes are temporary by default"),
+            "-h should render short help, not long_about:\n{text}"
+        );
+
+        // Both help spellings together prefer the long help, and help wins
+        // over version regardless of order.
+        for args in [
+            &["cinnarandr", "-h", "--help"][..],
+            &["cinnarandr", "--help", "-h"],
+        ] {
+            let error = parse(args).expect_err("help should win");
+            assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+            assert_eq!(error.exit_code(), 0);
+            let text = error.to_string();
+            assert!(
+                text.contains("Examples:"),
+                "args {args:?} should produce long help:\n{text}"
+            );
+        }
+
+        let error = parse(&["cinnarandr", "-h", "--version"]).expect_err("help should win");
+        assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+        assert_eq!(error.exit_code(), 0);
+        let text = error.to_string();
+        assert!(
+            !text.contains("cinnarandr 0."),
+            "short help should win over --version:\n{text}"
+        );
     }
 
     #[test]
