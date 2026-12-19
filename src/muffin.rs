@@ -9,17 +9,41 @@ use crate::model::{
     DisplayState, LayoutMode, LogicalMember, LogicalMonitor, Monitor, MonitorMode, StateProperties,
     Transform,
 };
+use crate::planner::PlannedConfig;
 
 pub const BUS_NAME: &str = "org.cinnamon.Muffin.DisplayConfig";
 pub const OBJECT_PATH: &str = "/org/cinnamon/Muffin/DisplayConfig";
 pub const INTERFACE: &str = "org.cinnamon.Muffin.DisplayConfig";
 pub const GET_CURRENT_STATE: &str = "GetCurrentState";
+pub const APPLY_MONITORS_CONFIG: &str = "ApplyMonitorsConfig";
+
+/// Method selector for `ApplyMonitorsConfig`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApplyMethod {
+    /// Method 0: validate the configuration without applying it.
+    Verify,
+    /// Method 1: apply temporarily.
+    Temporary,
+    /// Method 2: apply persistently after Cinnamon's confirmation dialog.
+    Persistent,
+}
+
+impl ApplyMethod {
+    /// Wire value for the `method` argument of `ApplyMonitorsConfig`.
+    pub fn code(self) -> u32 {
+        match self {
+            Self::Verify => 0,
+            Self::Temporary => 1,
+            Self::Persistent => 2,
+        }
+    }
+}
 
 const SERVICE_UNKNOWN: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
 const NAME_HAS_NO_OWNER: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
 const ACCESS_DENIED: &str = "org.freedesktop.DBus.Error.AccessDenied";
 
-/// Errors returned by the Muffin DisplayConfig reader.
+/// Errors returned by the Muffin DisplayConfig client.
 #[derive(Debug, thiserror::Error)]
 pub enum MuffinError {
     #[error("failed to connect to the D-Bus session bus: {0}")]
@@ -80,6 +104,11 @@ type RawMonitor = (RawIdentity, Vec<RawMode>, RawProperties);
 type RawLogicalMonitor = (i32, i32, f64, u32, bool, Vec<RawIdentity>, RawProperties);
 type RawState = (u32, Vec<RawMonitor>, Vec<RawLogicalMonitor>, RawProperties);
 
+type PropertyMap = HashMap<String, OwnedValue>;
+type ApplyMonitor = (String, String, PropertyMap);
+type ApplyLogicalMonitor = (i32, i32, f64, u32, bool, Vec<ApplyMonitor>);
+type ApplyBody = (u32, u32, Vec<ApplyLogicalMonitor>, PropertyMap);
+
 /// Open a blocking connection to the user's session D-Bus.
 pub fn connect_session() -> Result<Connection, MuffinError> {
     Connection::session().map_err(MuffinError::Connection)
@@ -99,6 +128,75 @@ pub fn get_current_state(connection: &Connection) -> Result<DisplayState, Muffin
         .deserialize()
         .map_err(|err| MuffinError::Decode(err.to_string()))?;
     decode_state(raw)
+}
+
+/// Build the `ApplyMonitorsConfig` request body.
+///
+/// Muffin's signature is `(uua(iiduba(ssa{sv}))a{sv})`: serial, method code,
+/// logical monitors, and global properties. Each logical monitor is
+/// `(x, y, scale, transform, primary, monitors)`, and each monitor is
+/// `(connector, mode_id, properties)`.
+fn build_apply_body(serial: u32, method: ApplyMethod, config: &PlannedConfig) -> ApplyBody {
+    let logical_monitors = config
+        .logical_monitors
+        .iter()
+        .map(|logical| {
+            let monitors = logical
+                .monitors
+                .iter()
+                .map(|monitor| {
+                    let mut properties = PropertyMap::new();
+                    if let Some(enable_underscanning) = monitor.enable_underscanning {
+                        properties.insert(
+                            "enable_underscanning".to_string(),
+                            OwnedValue::from(enable_underscanning),
+                        );
+                    }
+                    (
+                        monitor.connector.clone(),
+                        monitor.mode_id.clone(),
+                        properties,
+                    )
+                })
+                .collect();
+            (
+                logical.x,
+                logical.y,
+                logical.scale,
+                logical.transform.code(),
+                logical.primary,
+                monitors,
+            )
+        })
+        .collect();
+
+    let mut properties = PropertyMap::new();
+    if let Some(layout_mode) = config.layout_mode {
+        properties.insert("layout-mode".to_string(), OwnedValue::from(layout_mode));
+    }
+
+    (serial, method.code(), logical_monitors, properties)
+}
+
+/// Apply a planned monitor configuration through Muffin's
+/// `ApplyMonitorsConfig` method.
+pub fn apply_monitors_config(
+    connection: &Connection,
+    serial: u32,
+    method: ApplyMethod,
+    config: &PlannedConfig,
+) -> Result<(), MuffinError> {
+    let body = build_apply_body(serial, method, config);
+    connection
+        .call_method(
+            Some(BUS_NAME),
+            OBJECT_PATH,
+            Some(INTERFACE),
+            APPLY_MONITORS_CONFIG,
+            &body,
+        )
+        .map_err(map_zbus_error)?;
+    Ok(())
 }
 
 fn map_zbus_error(error: zbus::Error) -> MuffinError {
@@ -283,7 +381,8 @@ fn optional_i32_pair(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zbus::zvariant::{Str, Structure};
+    use crate::planner::{PlannedLogicalMonitor, PlannedMonitor};
+    use zbus::zvariant::{DynamicType, Str, Structure};
 
     fn properties(entries: &[(&str, OwnedValue)]) -> RawProperties {
         entries
@@ -533,5 +632,133 @@ mod tests {
         let error = decode_state(raw).expect_err("unknown layout mode should fail");
         assert!(matches!(error, MuffinError::Decode(_)));
         assert!(error.to_string().contains("unknown layout-mode value 9"));
+    }
+
+    fn planned_config(layout_mode: Option<u32>) -> PlannedConfig {
+        PlannedConfig {
+            logical_monitors: vec![
+                PlannedLogicalMonitor {
+                    x: 0,
+                    y: 0,
+                    scale: 1.5,
+                    transform: Transform::Left,
+                    primary: true,
+                    monitors: vec![
+                        PlannedMonitor {
+                            connector: "DP-1".to_string(),
+                            mode_id: "1920x1080@60".to_string(),
+                            enable_underscanning: Some(true),
+                        },
+                        PlannedMonitor {
+                            connector: "DP-2".to_string(),
+                            mode_id: "1920x1080@59.94".to_string(),
+                            enable_underscanning: Some(false),
+                        },
+                    ],
+                },
+                PlannedLogicalMonitor {
+                    x: 1280,
+                    y: 0,
+                    scale: 1.0,
+                    transform: Transform::Normal,
+                    primary: false,
+                    monitors: vec![PlannedMonitor {
+                        connector: "HDMI-1".to_string(),
+                        mode_id: "1280x720@60".to_string(),
+                        enable_underscanning: None,
+                    }],
+                },
+            ],
+            layout_mode,
+        }
+    }
+
+    fn bool_property(properties: &PropertyMap, key: &str) -> Option<bool> {
+        properties
+            .get(key)
+            .map(|value| value.downcast_ref::<bool>().expect("boolean property"))
+    }
+
+    fn u32_property(properties: &PropertyMap, key: &str) -> Option<u32> {
+        properties
+            .get(key)
+            .map(|value| value.downcast_ref::<u32>().expect("u32 property"))
+    }
+
+    #[test]
+    fn apply_method_codes_are_zero_one_two() {
+        assert_eq!(ApplyMethod::Verify.code(), 0);
+        assert_eq!(ApplyMethod::Temporary.code(), 1);
+        assert_eq!(ApplyMethod::Persistent.code(), 2);
+    }
+
+    #[test]
+    fn apply_body_signature_matches_muffin_interface() {
+        let body = build_apply_body(42, ApplyMethod::Temporary, &planned_config(Some(1)));
+        assert_eq!(
+            DynamicType::signature(&body).to_string(),
+            "(uua(iiduba(ssa{sv}))a{sv})"
+        );
+    }
+
+    #[test]
+    fn apply_body_maps_logical_monitors_and_monitors() {
+        let config = planned_config(Some(2));
+        let (serial, method, logical_monitors, properties) =
+            build_apply_body(42, ApplyMethod::Persistent, &config);
+
+        assert_eq!(serial, 42);
+        assert_eq!(method, 2);
+        assert_eq!(u32_property(&properties, "layout-mode"), Some(2));
+        assert_eq!(properties.len(), 1);
+        assert_eq!(logical_monitors.len(), 2);
+
+        let (x, y, scale, transform, primary, monitors) = &logical_monitors[0];
+        assert_eq!((*x, *y), (0, 0));
+        assert_eq!(*scale, 1.5);
+        assert_eq!(*transform, Transform::Left.code());
+        assert!(primary);
+        assert_eq!(monitors.len(), 2);
+
+        let (connector, mode_id, monitor_properties) = &monitors[0];
+        assert_eq!(connector, "DP-1");
+        assert_eq!(mode_id, "1920x1080@60");
+        assert_eq!(
+            bool_property(monitor_properties, "enable_underscanning"),
+            Some(true)
+        );
+        assert_eq!(monitor_properties.len(), 1);
+
+        let (connector, mode_id, monitor_properties) = &monitors[1];
+        assert_eq!(connector, "DP-2");
+        assert_eq!(mode_id, "1920x1080@59.94");
+        assert_eq!(
+            bool_property(monitor_properties, "enable_underscanning"),
+            Some(false)
+        );
+        assert_eq!(monitor_properties.len(), 1);
+
+        let (x, y, scale, transform, primary, monitors) = &logical_monitors[1];
+        assert_eq!((*x, *y), (1280, 0));
+        assert_eq!(*scale, 1.0);
+        assert_eq!(*transform, Transform::Normal.code());
+        assert!(!primary);
+        assert_eq!(monitors.len(), 1);
+        let (connector, mode_id, monitor_properties) = &monitors[0];
+        assert_eq!(connector, "HDMI-1");
+        assert_eq!(mode_id, "1280x720@60");
+        assert!(monitor_properties.is_empty());
+    }
+
+    #[test]
+    fn apply_body_omits_absent_underscanning_and_layout_mode_properties() {
+        let config = planned_config(None);
+        let (_serial, _method, logical_monitors, properties) =
+            build_apply_body(7, ApplyMethod::Verify, &config);
+
+        assert!(properties.is_empty());
+        let (_x, _y, _scale, _transform, _primary, monitors) = &logical_monitors[1];
+        let (_connector, _mode_id, monitor_properties) = &monitors[0];
+        assert!(monitor_properties.is_empty());
     }
 }

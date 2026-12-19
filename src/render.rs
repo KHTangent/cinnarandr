@@ -1,6 +1,7 @@
 //! Human-readable rendering of the current display state.
 
 use crate::model::{DisplayState, LogicalMonitor, Monitor, MonitorMode};
+use crate::planner::PlannedConfig;
 
 /// Render an `xrandr`-like listing of the current display state.
 pub fn render_state(state: &DisplayState) -> String {
@@ -10,6 +11,33 @@ pub fn render_state(state: &DisplayState) -> String {
         render_monitor(state, monitor, &mut output);
     }
     render_logical_monitors(state, &mut output);
+    output
+}
+
+/// Render a planned configuration summary for `--dry-run`.
+pub fn render_planned_config(config: &PlannedConfig) -> String {
+    let mut output = String::from("Planned configuration:\n");
+    for logical in &config.logical_monitors {
+        let mut flags = vec![
+            format!("scale {}", format_number(logical.scale)),
+            format!("rotation {}", logical.transform.name()),
+        ];
+        if logical.primary {
+            flags.push("primary".to_string());
+        }
+        output.push_str(&format!(
+            "  logical monitor at ({}, {}), {}\n",
+            logical.x,
+            logical.y,
+            flags.join(", ")
+        ));
+        for monitor in &logical.monitors {
+            output.push_str(&format!("    {}: {}\n", monitor.connector, monitor.mode_id));
+        }
+    }
+    if let Some(layout_mode) = config.layout_mode {
+        output.push_str(&format!("  layout-mode: {layout_mode}\n"));
+    }
     output
 }
 
@@ -433,6 +461,66 @@ mod tests {
         assert!(text.contains("rotation flipped-left, scale 1.3333\n"));
         assert!(text.contains("DP-3 connected 810x1440+2048+0"));
         assert!(text.contains("  DP-3: 810x1440+2048+0, scale 1.3333, rotation flipped-left\n"));
+    }
+
+    #[test]
+    fn renders_planned_configuration_summary() {
+        use crate::planner::{PlannedLogicalMonitor, PlannedMonitor};
+
+        let config = PlannedConfig {
+            logical_monitors: vec![
+                PlannedLogicalMonitor {
+                    x: 0,
+                    y: 0,
+                    scale: 1.0,
+                    transform: Transform::Normal,
+                    primary: true,
+                    monitors: vec![
+                        PlannedMonitor {
+                            connector: "DP-1".to_string(),
+                            mode_id: "1920x1080@60".to_string(),
+                            enable_underscanning: Some(false),
+                        },
+                        PlannedMonitor {
+                            connector: "DP-2".to_string(),
+                            mode_id: "1920x1080@60".to_string(),
+                            enable_underscanning: None,
+                        },
+                    ],
+                },
+                PlannedLogicalMonitor {
+                    x: 1920,
+                    y: 0,
+                    scale: 1.5,
+                    transform: Transform::Left,
+                    primary: false,
+                    monitors: vec![PlannedMonitor {
+                        connector: "HDMI-1".to_string(),
+                        mode_id: "1280x720@59.94".to_string(),
+                        enable_underscanning: None,
+                    }],
+                },
+            ],
+            layout_mode: Some(1),
+        };
+        let text = render_planned_config(&config);
+        assert!(text.starts_with("Planned configuration:\n"));
+        assert!(text.contains(
+            "  logical monitor at (0, 0), scale 1, rotation normal, primary\n    DP-1: 1920x1080@60\n    DP-2: 1920x1080@60\n"
+        ));
+        assert!(text.contains(
+            "  logical monitor at (1920, 0), scale 1.5, rotation left\n    HDMI-1: 1280x720@59.94\n"
+        ));
+        assert!(text.contains("  layout-mode: 1\n"));
+
+        let without_layout = PlannedConfig {
+            logical_monitors: Vec::new(),
+            layout_mode: None,
+        };
+        assert_eq!(
+            render_planned_config(&without_layout),
+            "Planned configuration:\n"
+        );
     }
 
     #[test]
