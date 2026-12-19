@@ -221,7 +221,50 @@ by the CLI. The `primary` marker is shown for every member of a primary logical
 monitor because Muffin attaches `primary` to the logical monitor, not to an
 individual member. Layout mode 3 renders as `logical-ui-scaling`.
 
-## D17 — Out-of-scope options
+## D17 — F3 CLI and application details
+
+**Decision:** the order-sensitive parser pre-scans help/version flags anywhere
+(help wins over version if both are present), then strips global
+`--persistent`, `--dry-run`, and `--query`/`-q` flags before splitting on
+`--output`/`--output=NAME`. Clap validates each output clause with its own
+options and conflict rules; semantic conflicts are usage errors (exit 2).
+Connector names must be non-empty, non-whitespace, and must not start with `-`.
+`--rate` and `--scale` accept hyphen-prefixed values so negative/invalid values
+produce clean validation errors; `--mode` rate text allows only digits and `.`
+(no signs/exponents/spaces); `--pos` accepts signed i32 coordinates. Repeated
+output clauses are passed to the planner, which reports duplicates at runtime
+(exit 1). A bare `--output NAME` clause is valid. `--persistent` and `--dry-run`
+conflict with each other; either requires `--output`; `--query` conflicts with
+configuration. Candidate mode IDs are Muffin mode strings.
+
+**Application details:** runtime errors are prefixed `cinnarandr: ` on stderr and
+exit 1; Clap usage errors exit 2; help/version exit 0 on stdout. Temporary
+success prints `Configuration applied.`; persistent success prints the
+confirmation hint; dry-run prints the planned summary then
+`Dry run: configuration is valid and was not applied.`; temporary no-ops print
+`No changes.` and skip Apply, while dry-run and persistent always send Apply.
+The dry-run summary lists logical-monitor positions, scale, rotation, primary
+flag, connector + mode IDs, and `layout-mode` when present; it does not include
+logical pixel dimensions because `PlannedConfig` intentionally stores only what
+the D-Bus payload needs. `AppError::Plan` boxes `PlanError` to satisfy Clippy's
+large-error lint. Stale serials retry up to 3 total attempts with a fresh
+`GetCurrentState` each time. Muffin's persistent (method 2) confirmation may be
+implemented with Cinnamon's dialog or, in a nested session without Cinnamon, a
+zenity fallback; a no-op temporary command does not send Apply and therefore
+does not cancel a pending persistent confirmation.
+
+F3 QA (independent reviewer) found no blocking defects. It verified unit tests,
+CLI stream/exit-code behavior, real nested-Muffin mirror/extend/mode/scale/
+rotate/primary/off/dry-run/persistent flows, and a scratch mock-bus matrix for
+payloads, no-op rules, stale retries (including fresh serials), non-retryable
+errors, and plan errors. Non-blocking observations for F5 polish: help should
+state the default is temporary and summarize key conflicts; `-h` currently
+prints the same long help as `--help` (whose text says `-h` gives a summary);
+per-clause Clap errors lack the full `Usage`/`For more information` footer of
+top-level errors; and pre-scanned help/version flags win even when placed where
+a missing option value would otherwise be an error.
+
+## D18 — Out-of-scope options
 
 **Decision:** no JSON output, no reflection option, no `--reflect`, no custom
 mode creation, and no Top-level `mirror`/`extend` subcommands. These were not

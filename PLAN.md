@@ -135,20 +135,20 @@ detection, and every error class above.
 
 ### F3 — Apply pipeline and xrandr-style configuration CLI
 
-- [ ] Complete the order-sensitive `--output` clause parser, including global
+- [x] Complete the order-sensitive `--output` clause parser, including global
   `--persistent` and `--dry-run` flags allowed before, between, or after clauses.
-- [ ] Build and send `ApplyMonitorsConfig` with the exact Muffin signature,
+- [x] Build and send `ApplyMonitorsConfig` with the exact Muffin signature,
   preserving `layout-mode` when Muffin reports
   `supports-changing-layout-mode`, and using method `0`/`1`/`2` for
   dry-run/temporary/persistent.
-- [ ] Orchestrate read → plan → apply with a bounded retry (3 attempts) when
+- [x] Orchestrate read → plan → apply with a bounded retry (3 attempts) when
   Muffin rejects a stale serial; do not retry non-stale errors.
-- [ ] Skip the D-Bus apply for a no-op temporary configuration; still allow
+- [x] Skip the D-Bus apply for a no-op temporary configuration; still allow
   `--dry-run` validation and `--persistent` saving.
-- [ ] Print clear status messages, including the Cinnamon confirmation hint for
+- [x] Print clear status messages, including the Cinnamon confirmation hint for
   `--persistent`, and return exit code 0 on success, 1 on runtime/validation
   errors, and clap's usage code on argument errors.
-- [ ] Unit-test CLI parsing and provide a human-readable dry-run summary.
+- [x] Unit-test CLI parsing and provide a human-readable dry-run summary.
 
 **Acceptance:** an invocation such as
 `cinnarandr --output DP-1 --same-as DP-2` produces one atomic method-1 call;
@@ -156,7 +156,9 @@ detection, and every error class above.
 retry from a fresh read; invalid arguments never reach D-Bus.
 
 **Verification:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-`cargo test`.
+`cargo test` (52 unit + 47 planner integration tests passing after F3; F3 QA
+also verified real nested-Muffin flows and a scratch mock-bus retry/payload
+matrix). F4 adds the committed mock-bus and nested-Muffin suites.
 
 ### F4 — Integration verification
 
